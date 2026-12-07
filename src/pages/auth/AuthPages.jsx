@@ -1,0 +1,250 @@
+import React, { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import LogoMark from '../../components/brand/LogoMark';
+import Field, { inputClass } from '../../components/ui/Field';
+import Button from '../../components/ui/Button';
+import { api } from '../../lib/api';
+import { destinationFor } from '../../lib/session';
+import { useApp } from '../../context/AppContext';
+
+const TYPES = ['Retail shop', 'Grocery', 'Wholesale', 'Distribution', 'Electronics', 'Pharmacy', 'Restaurant', 'Services', 'Other'];
+const COUNTRIES = ['Pakistan', 'United Arab Emirates', 'Saudi Arabia', 'United Kingdom', 'United States', 'Canada', 'Other'];
+
+function AuthShell({ title, subtitle, children }) {
+  return (
+    <div className="min-h-screen bg-[#F7F6F3] px-4 py-8">
+      <div className="mx-auto flex max-w-md flex-col">
+        <LogoMark />
+        <div className="mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <h1 className="font-display text-2xl font-bold text-slate-950">{title}</h1>
+          <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
+          <div className="mt-6">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SignInPage() {
+  const { auth, refreshSession } = useApp();
+  const navigate = useNavigate();
+  const [form, setForm] = useState({ email: '', password: '' });
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const next = destinationFor(auth);
+  if (auth.checked && next) return <Navigate to={next} replace />;
+
+  const onSubmit = async (event) => {
+    event.preventDefault();
+    setPending(true);
+    setError('');
+    try {
+      await api('/api/auth/login', { method: 'POST', body: form });
+      const session = await refreshSession();
+      navigate(destinationFor(session) || '/dashboard');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <AuthShell title="Sign in" subtitle="Use the business email you verified.">
+      <form onSubmit={onSubmit} className="space-y-4">
+        <Field label="Business email">
+          <input type="email" autoComplete="email" required className={inputClass} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+        </Field>
+        <Field label="Password">
+          <input type="password" autoComplete="current-password" required className={inputClass} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+        </Field>
+        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <Button type="submit" className="w-full" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</Button>
+      </form>
+      <div className="mt-4 flex justify-between text-sm">
+        <Link to="/forgot-password" className="text-slate-600 hover:text-slate-950">Forgot password</Link>
+        <Link to="/signup" className="font-semibold text-emerald-700">Get Started</Link>
+      </div>
+    </AuthShell>
+  );
+}
+
+export function SignUpPage() {
+  const navigate = useNavigate();
+  const [form, setForm] = useState({
+    fullName: '', email: '', password: '', confirm: '', businessName: '', businessType: 'Retail shop', country: 'Pakistan',
+  });
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const set = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }));
+
+  const onSubmit = async (event) => {
+    event.preventDefault();
+    if (form.password !== form.confirm) {
+      setError('Password and confirmation do not match.');
+      return;
+    }
+    setPending(true);
+    setError('');
+    try {
+      const result = await api('/api/auth/register', { method: 'POST', body: form });
+      navigate('/verify-email', { state: { email: result.email, devVerificationUrl: result.devVerificationUrl } });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <AuthShell title="Create your account" subtitle="We will not mark this account verified until the email link is used.">
+      <form onSubmit={onSubmit} className="space-y-4">
+        <Field label="Full name"><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
+        <Field label="Business email"><input type="email" required autoComplete="email" className={inputClass} value={form.email} onChange={set('email')} /></Field>
+        <Field label="Password" hint="At least 8 characters, with a letter and a number.">
+          <input type="password" required autoComplete="new-password" className={inputClass} value={form.password} onChange={set('password')} />
+        </Field>
+        <Field label="Confirm password"><input type="password" required autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
+        <Field label="Business name"><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
+        <Field label="Business type">
+          <select className={inputClass} value={form.businessType} onChange={set('businessType')}>
+            {TYPES.map((type) => <option key={type}>{type}</option>)}
+          </select>
+        </Field>
+        <Field label="Country">
+          <select className={inputClass} value={form.country} onChange={set('country')}>
+            {COUNTRIES.map((country) => <option key={country}>{country}</option>)}
+          </select>
+        </Field>
+        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <Button type="submit" className="w-full" disabled={pending}>{pending ? 'Creating account…' : 'Create account'}</Button>
+      </form>
+      <p className="mt-4 text-sm text-slate-600">Already registered? <Link to="/signin" className="font-semibold text-emerald-700">Sign in</Link></p>
+    </AuthShell>
+  );
+}
+
+export function VerifyEmailPage() {
+  const [params] = useSearchParams();
+  const location = useLocation();
+  const locationState = location.state || {};
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const [email, setEmail] = useState(locationState.email || '');
+  const [devUrl, setDevUrl] = useState(locationState.devVerificationUrl || '');
+
+  useEffect(() => {
+    const token = params.get('token');
+    if (!token) return;
+    api('/api/auth/verify', { method: 'POST', body: { token } })
+      .then(() => setMessage('Email verified. You can sign in.'))
+      .catch((err) => setError(err.message));
+  }, [params]);
+
+  const resend = async (event) => {
+    event.preventDefault();
+    setError('');
+    try {
+      const result = await api('/api/auth/resend', { method: 'POST', body: { email } });
+      setMessage(result.message);
+      if (result.devVerificationUrl) setDevUrl(result.devVerificationUrl);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <AuthShell title="Verify your email" subtitle="The account stays unverified until this step succeeds.">
+      {message && <p className="text-sm text-emerald-700">{message}</p>}
+      {error && <p className="text-sm text-rose-600">{error}</p>}
+      {devUrl && (
+        <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+          <p className="font-semibold">Development only</p>
+          <p className="mt-1">Email delivery is not configured, so the verification link is shown here. It is not sent in production.</p>
+          <a className="mt-2 block break-all font-medium text-emerald-800" href={devUrl}>{devUrl}</a>
+        </div>
+      )}
+      <form onSubmit={resend} className="mt-4 space-y-4">
+        <Field label="Business email"><input type="email" required className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        <Button type="submit" variant="secondary">Resend link</Button>
+      </form>
+      <Link to="/signin" className="mt-4 inline-block text-sm font-semibold text-emerald-700">Go to sign in</Link>
+    </AuthShell>
+  );
+}
+
+export function ForgotPasswordPage() {
+  const [email, setEmail] = useState('');
+  const [message, setMessage] = useState('');
+  const [devUrl, setDevUrl] = useState('');
+  const [error, setError] = useState('');
+
+  const onSubmit = async (event) => {
+    event.preventDefault();
+    setError('');
+    try {
+      const result = await api('/api/auth/forgot', { method: 'POST', body: { email } });
+      setMessage(result.message);
+      setDevUrl(result.devResetUrl || '');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <AuthShell title="Forgot password" subtitle="If the email exists, a reset link is prepared. We do not reveal whether the account is registered beyond that.">
+      <form onSubmit={onSubmit} className="space-y-4">
+        <Field label="Business email"><input type="email" required className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        {message && <p className="text-sm text-emerald-700">{message}</p>}
+        {error && <p className="text-sm text-rose-600">{error}</p>}
+        {devUrl && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm">
+            <p className="font-semibold">Development only</p>
+            <a className="mt-1 block break-all text-emerald-800" href={devUrl}>{devUrl}</a>
+          </div>
+        )}
+        <Button type="submit">Send reset link</Button>
+      </form>
+    </AuthShell>
+  );
+}
+
+export function ResetPasswordPage() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  const onSubmit = async (event) => {
+    event.preventDefault();
+    if (password !== confirm) {
+      setError('Password and confirmation do not match.');
+      return;
+    }
+    setPending(true);
+    setError('');
+    try {
+      await api('/api/auth/reset', { method: 'POST', body: { token: params.get('token'), password } });
+      navigate('/signin');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <AuthShell title="Reset password" subtitle="This replaces the old password and signs out other sessions.">
+      <form onSubmit={onSubmit} className="space-y-4">
+        <Field label="New password" hint="At least 8 characters, with a letter and a number.">
+          <input type="password" required className={inputClass} value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Field>
+        <Field label="Confirm password"><input type="password" required className={inputClass} value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
+        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <Button type="submit" disabled={pending}>{pending ? 'Saving…' : 'Save password'}</Button>
+      </form>
+    </AuthShell>
+  );
+}

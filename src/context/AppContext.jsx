@@ -1,62 +1,139 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
-import {
-  BUSINESSES,
-  CURRENCIES,
-  INITIAL_CUSTOMERS,
-  INITIAL_EXPENSES,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_PRODUCTS,
-  INITIAL_PURCHASES,
-  INITIAL_SALES,
-  INITIAL_SUPPLIERS,
-} from '../data/mockData';
-import { INITIAL_PAYMENTS } from '../data/paymentMockData';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { CURRENCIES } from '../data/mockData';
+import { api } from '../lib/api';
 
 const AppContext = createContext(null);
 
+const FALLBACK_BUSINESS = {
+  id: '',
+  name: 'Workspace',
+  type: '',
+  location: '',
+  currency: 'PKR',
+  taxRate: 0,
+  taxId: '',
+  phone: '',
+  email: '',
+  address: '',
+  fiscalYearStart: 'January',
+  cashBalance: 0,
+  country: '',
+  language: 'en',
+  isDemo: false,
+  onboardingCompleted: false,
+};
+
 export function calcSaleTotals(sale) {
-  const subtotal = sale.items.reduce((sum, item) => sum + item.qty * item.unitPrice, 0);
+  const subtotal = (sale.items || []).reduce((sum, item) => sum + item.qty * item.unitPrice, 0);
   const discount = Number(sale.discount || 0);
   const taxable = Math.max(0, subtotal - discount);
   const taxAmount = Math.round((taxable * (sale.taxRate || 0)) / 100);
-  const total = taxable + taxAmount;
-  return { subtotal, discount, taxAmount, total };
+  return { subtotal, discount, taxAmount, total: taxable + taxAmount };
+}
+
+function profileFrom(user, membership) {
+  return {
+    name: user?.fullName || 'Account',
+    role: membership?.role || 'owner',
+    email: user?.email || '',
+    phone: user?.phone || '',
+    avatarInitials: user?.avatarInitials || 'U',
+  };
 }
 
 export function AppProvider({ children }) {
-  const [businesses, setBusinesses] = useState(BUSINESSES);
-  const [activeBusinessId, setActiveBusinessId] = useState(BUSINESSES[0].id);
-
-  const [products, setProducts] = useState(INITIAL_PRODUCTS);
-  const [customers, setCustomers] = useState(INITIAL_CUSTOMERS);
-  const [suppliers, setSuppliers] = useState(INITIAL_SUPPLIERS);
-  const [sales, setSales] = useState(INITIAL_SALES);
-  const [purchases, setPurchases] = useState(INITIAL_PURCHASES);
-  const [expenses, setExpenses] = useState(INITIAL_EXPENSES);
-  const [payments, setPayments] = useState(INITIAL_PAYMENTS);
-  const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
-
-  const [userProfile, setUserProfile] = useState({
-    name: 'Tariq Mahmood',
-    role: 'Founder & Managing Director',
-    email: 'tariq@dukaanos.io',
-    phone: '+92 300 8451290',
-    avatarInitials: 'TM',
-  });
-
-  const [appearance, setAppearance] = useState({
+  const [auth, setAuth] = useState({ checked: false, user: null });
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [businesses, setBusinesses] = useState([]);
+  const [activeBusiness, setActiveBusiness] = useState(FALLBACK_BUSINESS);
+  const [products, setProducts] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
+  const [sales, setSales] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [reads, setReads] = useState({});
+  const [userProfile, setUserProfile] = useState(profileFrom(null));
+  const [appearance, setAppearanceState] = useState({
     density: 'comfortable',
     accentTheme: 'emerald',
     sidebarDefaultCollapsed: false,
     showCurrencyCode: false,
   });
-
   const [toasts, setToasts] = useState([]);
 
-  const activeBusiness = useMemo(
-    () => businesses.find((b) => b.id === activeBusinessId) || businesses[0],
-    [businesses, activeBusinessId]
-  );
+  const pushToast = (title, description = '', tone = 'success') => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { id, title, description, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((toast) => toast.id !== id));
+    }, 3600);
+  };
+
+  const dismissToast = (id) => setToasts((prev) => prev.filter((toast) => toast.id !== id));
+
+  const applyWorkspace = (workspace) => {
+    setAuth((current) => ({
+      ...current,
+      checked: true,
+      user: workspace.user,
+      organization: workspace.organization,
+      organizations: workspace.organizations,
+      membership: workspace.membership,
+      subscription: workspace.subscription,
+      entitlements: workspace.entitlements || {},
+      limits: workspace.limits || {},
+      accessMode: workspace.accessMode,
+      payments: workspace.payments,
+      error: null,
+    }));
+    setBusinesses(workspace.organizations || []);
+    setActiveBusiness(workspace.organization || FALLBACK_BUSINESS);
+    setProducts(workspace.products || []);
+    setCustomers(workspace.customers || []);
+    setSuppliers(workspace.suppliers || []);
+    setSales(workspace.sales || []);
+    setPurchases(workspace.purchases || []);
+    setExpenses(workspace.expenses || []);
+    setPayments(workspace.payments || []);
+    setAppearanceState(workspace.appearance || appearance);
+    setUserProfile(profileFrom(workspace.user, workspace.membership));
+    setWorkspaceReady(true);
+  };
+
+  const refreshSession = async () => {
+    const session = await api('/api/session');
+    if (!session.user) {
+      setAuth({ checked: true, user: null, payments: session.payments });
+      setWorkspaceReady(true);
+      return session;
+    }
+    setAuth({ checked: true, ...session, error: null });
+    setUserProfile(profileFrom(session.user, session.membership));
+    if (session.organization && session.accessMode !== 'blocked') {
+      const workspace = await api('/api/workspace');
+      applyWorkspace(workspace);
+    } else {
+      setActiveBusiness(session.organization || FALLBACK_BUSINESS);
+      setBusinesses(session.organizations || []);
+      setWorkspaceReady(true);
+    }
+    return session;
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    refreshSession()
+      .catch((error) => {
+        if (!cancelled) setAuth({ checked: true, user: null, error: error.message });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Session is loaded once when the app starts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const currencyMeta = CURRENCIES[activeBusiness.currency] || CURRENCIES.PKR;
 
@@ -65,12 +142,10 @@ export function AppProvider({ children }) {
     const abs = Math.abs(converted);
     const sign = converted < 0 ? '-' : '';
     const prefix = appearance.showCurrencyCode ? `${currencyMeta.code} ` : currencyMeta.symbol;
-
     if (compact) {
       if (abs >= 1_000_000) return `${sign}${prefix}${(abs / 1_000_000).toFixed(2)}M`;
       if (abs >= 1_000) return `${sign}${prefix}${(abs / 1_000).toFixed(1)}k`;
     }
-
     const decimals = activeBusiness.currency === 'PKR' ? 0 : 2;
     return `${sign}${prefix}${abs.toLocaleString('en-US', {
       minimumFractionDigits: decimals,
@@ -78,220 +153,182 @@ export function AppProvider({ children }) {
     })}`;
   };
 
-  const pushToast = (title, description = '', tone = 'success') => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, title, description, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
-  };
-
-  const dismissToast = (id) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  };
+  const notifications = useMemo(() => {
+    const items = [];
+    products.forEach((product) => {
+      if (product.stock <= 0) {
+        items.push({
+          id: `out-${product.id}`,
+          title: 'Out of stock',
+          description: `${product.name} has no units left.`,
+          type: 'danger',
+          route: '/inventory',
+        });
+      } else if (product.stock <= product.minStock) {
+        items.push({
+          id: `low-${product.id}`,
+          title: 'Low stock',
+          description: `${product.name} has ${product.stock} ${product.unit || 'units'} left.`,
+          type: 'warning',
+          route: '/inventory',
+        });
+      }
+    });
+    sales.filter((sale) => sale.status !== 'Paid').slice(0, 3).forEach((sale) => {
+      items.push({
+        id: `sale-${sale.id}`,
+        title: 'Open invoice',
+        description: `${sale.id} for ${sale.customerName} is ${sale.status}.`,
+        type: 'warning',
+        route: '/sales',
+      });
+    });
+    return items.slice(0, 6).map((item) => ({ ...item, unread: !reads[item.id] }));
+  }, [products, sales, reads]);
 
   const markAllNotificationsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
+    setReads((prev) => {
+      const next = { ...prev };
+      notifications.forEach((item) => {
+        next[item.id] = true;
+      });
+      return next;
+    });
   };
 
-  const addSale = (newSale) => {
-    const invoiceId = `INV-2026-${1049 + sales.length}`;
-    const record = {
-      ...newSale,
-      id: invoiceId,
-      date: newSale.date || new Date().toISOString().slice(0, 10),
-    };
-    setSales((prev) => [record, ...prev]);
-
-    // Deduct stock locally and increment soldUnits
-    setProducts((prev) =>
-      prev.map((prod) => {
-        const line = record.items.find((i) => i.productId === prod.id);
-        if (!line) return prod;
-        return {
-          ...prod,
-          stock: Math.max(0, prod.stock - line.qty),
-          soldUnits: (prod.soldUnits || 0) + line.qty,
-        };
-      })
-    );
-
-    const { total } = calcSaleTotals(record);
-    // Update customer purchase stats
-    setCustomers((prev) =>
-      prev.map((cust) => {
-        if (cust.id !== record.customerId) return cust;
-        const unpaidDelta = record.status === 'Paid' ? 0 : record.status === 'Partial' ? Math.round(total * 0.5) : total;
-        return {
-          ...cust,
-          totalPurchases: cust.totalPurchases + total,
-          outstandingBalance: cust.outstandingBalance + unpaidDelta,
-          ordersCount: cust.ordersCount + 1,
-          lastOrderDate: record.date,
-        };
-      })
-    );
-
-    pushToast('Sale Invoice Created', `${invoiceId} for ${record.customerName} recorded.`);
-    return record;
+  const fail = (error, title) => {
+    pushToast(title, error.message, 'error');
+    return null;
   };
 
-  const updateSaleStatus = (saleId, status) => {
-    setSales((prev) => prev.map((s) => (s.id === saleId ? { ...s, status } : s)));
-    pushToast('Invoice Updated', `${saleId} marked as ${status}.`);
+  const signOut = async () => {
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setAuth({ checked: true, user: null });
+    setBusinesses([]);
+    setActiveBusiness(FALLBACK_BUSINESS);
+    setProducts([]);
+    setCustomers([]);
+    setSuppliers([]);
+    setSales([]);
+    setPurchases([]);
+    setExpenses([]);
+    setPayments([]);
+    setUserProfile(profileFrom(null));
+    setWorkspaceReady(true);
   };
 
-  const addPurchase = (newPurchase) => {
-    const poId = `PO-2026-${410 + purchases.length}`;
-    const record = {
-      ...newPurchase,
-      id: poId,
-      date: newPurchase.date || new Date().toISOString().slice(0, 10),
-    };
-    setPurchases((prev) => [record, ...prev]);
-
-    // Increase inventory stock
-    setProducts((prev) =>
-      prev.map((prod) => {
-        const line = record.items.find((i) => i.productId === prod.id);
-        if (!line) return prod;
-        return {
-          ...prod,
-          stock: prod.stock + line.qty,
-          purchasePrice: line.unitCost || prod.purchasePrice,
-        };
-      })
-    );
-
-    // Update supplier ledger
-    setSuppliers((prev) =>
-      prev.map((sup) => {
-        if (sup.id !== record.supplierId) return sup;
-        const payableDelta =
-          record.paymentStatus === 'Paid'
-            ? 0
-            : record.paymentStatus === 'Partial'
-              ? Math.round(record.totalCost * 0.5)
-              : record.totalCost;
-        return {
-          ...sup,
-          totalSupplied: sup.totalSupplied + record.totalCost,
-          outstandingPayable: sup.outstandingPayable + payableDelta,
-          lastPurchaseDate: record.date,
-        };
-      })
-    );
-
-    pushToast('Purchase Order Recorded', `${poId} added and inventory stock updated.`);
-    return record;
-  };
-
-  const saveProduct = (productData) => {
-    if (productData.id) {
-      setProducts((prev) => prev.map((p) => (p.id === productData.id ? { ...p, ...productData } : p)));
-      pushToast('Product Updated', `${productData.name} saved.`);
-    } else {
-      const created = {
-        ...productData,
-        id: `prod-${Date.now()}`,
-        soldUnits: 0,
-        status: 'Active',
-      };
-      setProducts((prev) => [created, ...prev]);
-      pushToast('Product Added', `${created.name} added to inventory.`);
+  const setActiveBusinessId = async (organizationId) => {
+    try {
+      const workspace = await api('/api/session/organization', { method: 'POST', body: { organizationId } });
+      applyWorkspace(workspace);
+      pushToast('Workspace switched', workspace.organization?.name || 'Active workspace updated.');
+    } catch (error) {
+      fail(error, 'Could not switch workspace');
     }
   };
 
-  const addCustomer = (customerData) => {
-    const created = {
-      ...customerData,
-      id: `cust-${Date.now()}`,
-      totalPurchases: Number(customerData.totalPurchases || 0),
-      outstandingBalance: Number(customerData.outstandingBalance || 0),
-      ordersCount: 0,
-      lastOrderDate: new Date().toISOString().slice(0, 10),
-    };
-    setCustomers((prev) => [created, ...prev]);
-    pushToast('Customer Added', `${created.name} added to directory.`);
-    return created;
+  const addSale = async (draft) => {
+    try {
+      const data = await api('/api/sales', { method: 'POST', body: draft });
+      setSales((prev) => [data.sale, ...prev.filter((sale) => sale.id !== data.sale.id)]);
+      setProducts(data.products);
+      setCustomers(data.customers);
+      pushToast('Sale invoice created', `${data.sale.id} for ${data.sale.customerName} recorded.`);
+      return data.sale;
+    } catch (error) {
+      return fail(error, 'Could not save the sale');
+    }
   };
 
-  const applyBalanceAdjustment = (tx) => {
-    if (tx.status !== 'Completed' || !tx.partyId) return;
-    if (tx.direction === 'received' && tx.partyType === 'customer') {
-      setCustomers((prev) =>
-        prev.map((c) =>
-          c.id === tx.partyId
-            ? { ...c, outstandingBalance: Math.max(0, c.outstandingBalance - tx.transactionAmount) }
-            : c
-        )
+  const updateSaleStatus = async (saleId, status) => {
+    try {
+      const data = await api(`/api/sales/${saleId}`, { method: 'PATCH', body: { status } });
+      setSales((prev) => prev.map((sale) => (sale.id === saleId ? data.sale : sale)));
+      pushToast('Invoice updated', `${saleId} marked as ${status}.`);
+      return data.sale;
+    } catch (error) {
+      return fail(error, 'Could not update the invoice');
+    }
+  };
+
+  const addPurchase = async (draft) => {
+    try {
+      const data = await api('/api/purchases', { method: 'POST', body: draft });
+      setPurchases((prev) => [data.purchase, ...prev]);
+      setProducts(data.products);
+      setSuppliers(data.suppliers);
+      pushToast('Purchase order recorded', `${data.purchase.id} added and stock updated.`);
+      return data.purchase;
+    } catch (error) {
+      return fail(error, 'Could not save the purchase');
+    }
+  };
+
+  const saveProduct = async (productData) => {
+    try {
+      const data = productData.id
+        ? await api(`/api/products/${productData.id}`, { method: 'PATCH', body: productData })
+        : await api('/api/products', { method: 'POST', body: productData });
+      setProducts(data.products);
+      pushToast(productData.id ? 'Product updated' : 'Product added', productData.name);
+      return data.products;
+    } catch (error) {
+      return fail(error, 'Could not save the product');
+    }
+  };
+
+  const addCustomer = async (customerData) => {
+    try {
+      const data = await api('/api/customers', { method: 'POST', body: customerData });
+      setCustomers((prev) => [data.customer, ...prev]);
+      pushToast('Customer added', `${data.customer.name} added to this workspace.`);
+      return data.customer;
+    } catch (error) {
+      return fail(error, 'Could not add the customer');
+    }
+  };
+
+  const addSupplier = async (supplierData) => {
+    try {
+      const data = await api('/api/suppliers', { method: 'POST', body: supplierData });
+      setSuppliers((prev) => [data.supplier, ...prev]);
+      pushToast('Supplier added', `${data.supplier.name} added to this workspace.`);
+      return data.supplier;
+    } catch (error) {
+      return fail(error, 'Could not add the supplier');
+    }
+  };
+
+  const recordPayment = async (payload) => {
+    try {
+      const data = await api('/api/payments', { method: 'POST', body: payload });
+      setPayments((prev) => [data.payment, ...prev]);
+      setCustomers(data.customers);
+      setSuppliers(data.suppliers);
+      pushToast(
+        payload.direction === 'received' ? 'Payment received logged' : 'Outgoing payment logged',
+        `${data.payment.id} recorded as ${data.payment.status}.`
       );
-    }
-    if (tx.direction === 'sent' && tx.partyType === 'supplier') {
-      setSuppliers((prev) =>
-        prev.map((s) =>
-          s.id === tx.partyId
-            ? { ...s, outstandingPayable: Math.max(0, s.outstandingPayable - tx.transactionAmount) }
-            : s
-        )
-      );
+      return data.payment;
+    } catch (error) {
+      return fail(error, 'Could not record the payment');
     }
   };
 
-  const recordPayment = (payload) => {
-    const amount = Number(payload.transactionAmount || 0);
-    if (amount <= 0) return null;
-    const isReceived = payload.direction === 'received';
-    const isCompleted = payload.status === 'Completed';
-    const prefix = isReceived ? 'TXN-RCV' : 'TXN-SNT';
-    const seq = 109 + payments.length;
-    const tx = {
-      ...payload,
-      id: `${prefix}-2026-${seq}`,
-      transactionAmount: amount,
-      amountReceived: isReceived && isCompleted ? amount : 0,
-      amountPaid: !isReceived && isCompleted ? amount : 0,
-      date: payload.date || new Date().toISOString().slice(0, 10),
-      time: payload.time || new Date().toTimeString().slice(0, 5),
-    };
-
-    setPayments((prev) => [tx, ...prev]);
-    applyBalanceAdjustment(tx);
-
-    pushToast(
-      isReceived ? 'Payment Received Logged' : 'Outgoing Payment Logged',
-      `${tx.id} (${formatMoney(amount)}) recorded as ${tx.status}.`
-    );
-    return tx;
-  };
-
-  const updatePaymentStatus = (paymentId, nextStatus) => {
-    const target = payments.find((p) => p.id === paymentId);
-    if (!target || target.status === nextStatus) return;
-
-    const wasCompleted = target.status === 'Completed';
-    const becomesCompleted = nextStatus === 'Completed';
-
-    const updated = {
-      ...target,
-      status: nextStatus,
-      amountReceived:
-        target.direction === 'received' && becomesCompleted ? target.transactionAmount : 0,
-      amountPaid:
-        target.direction === 'sent' && becomesCompleted ? target.transactionAmount : 0,
-    };
-
-    setPayments((prev) => prev.map((p) => (p.id === paymentId ? updated : p)));
-    if (!wasCompleted && becomesCompleted) {
-      applyBalanceAdjustment(updated);
+  const updatePaymentStatus = async (paymentId, nextStatus) => {
+    try {
+      const data = await api(`/api/payments/${paymentId}`, { method: 'PATCH', body: { status: nextStatus } });
+      setPayments((prev) => prev.map((payment) => (payment.id === paymentId ? data.payment : payment)));
+      setCustomers(data.customers);
+      setSuppliers(data.suppliers);
+      pushToast('Payment status updated', `${paymentId} marked as ${nextStatus}.`);
+    } catch (error) {
+      fail(error, 'Could not update the payment');
     }
-    pushToast('Payment Status Updated', `${paymentId} marked as ${nextStatus}.`);
   };
 
   const recordCustomerPayment = (customerId, amount, options = {}) => {
-    const numeric = Number(amount || 0);
-    if (numeric <= 0) return null;
-    const customer = customers.find((c) => c.id === customerId);
+    const customer = customers.find((item) => item.id === customerId);
     return recordPayment({
       direction: 'received',
       partyType: 'customer',
@@ -299,36 +336,20 @@ export function AppProvider({ children }) {
       partyName: customer?.name || options.partyName || 'Customer',
       partyContact: customer?.phone || options.partyContact || '',
       linkedDocId: options.linkedDocId || '',
-      transactionAmount: numeric,
+      transactionAmount: Number(amount || 0),
       paymentMethod: options.paymentMethod || 'Bank Transfer',
-      channelDetails: options.channelDetails || 'Direct Account Settlement',
+      channelDetails: options.channelDetails || 'Direct account settlement',
       referenceId: options.referenceId || `REF-${Date.now().toString().slice(-6)}`,
       date: options.date,
       time: options.time,
       status: options.status || 'Completed',
-      notes: options.notes || 'Recorded from customer account profile.',
+      notes: options.notes || 'Recorded from the customer profile.',
       receipt: options.receipt || null,
     });
   };
 
-  const addSupplier = (supplierData) => {
-    const created = {
-      ...supplierData,
-      id: `sup-${Date.now()}`,
-      totalSupplied: 0,
-      outstandingPayable: Number(supplierData.outstandingPayable || 0),
-      lastPurchaseDate: new Date().toISOString().slice(0, 10),
-      rating: 4.8,
-    };
-    setSuppliers((prev) => [created, ...prev]);
-    pushToast('Supplier Added', `${created.name} added to directory.`);
-    return created;
-  };
-
   const settleSupplierPayable = (supplierId, amount, options = {}) => {
-    const numeric = Number(amount || 0);
-    if (numeric <= 0) return null;
-    const supplier = suppliers.find((s) => s.id === supplierId);
+    const supplier = suppliers.find((item) => item.id === supplierId);
     return recordPayment({
       direction: 'sent',
       partyType: 'supplier',
@@ -336,44 +357,69 @@ export function AppProvider({ children }) {
       partyName: supplier?.name || options.partyName || 'Supplier',
       partyContact: supplier?.phone || options.partyContact || '',
       linkedDocId: options.linkedDocId || '',
-      transactionAmount: numeric,
+      transactionAmount: Number(amount || 0),
       paymentMethod: options.paymentMethod || 'Bank Transfer',
-      channelDetails: options.channelDetails || 'Supplier Settlement Transfer',
+      channelDetails: options.channelDetails || 'Supplier settlement',
       referenceId: options.referenceId || `PAY-${Date.now().toString().slice(-6)}`,
       date: options.date,
       time: options.time,
       status: options.status || 'Completed',
-      notes: options.notes || 'Recorded from supplier account profile.',
+      notes: options.notes || 'Recorded from the supplier profile.',
       receipt: options.receipt || null,
     });
   };
 
-  const addExpense = (expenseData) => {
-    const created = {
-      ...expenseData,
-      id: `EXP-${908 + expenses.length}`,
-      date: expenseData.date || new Date().toISOString().slice(0, 10),
-      status: 'Approved',
-    };
-    setExpenses((prev) => [created, ...prev]);
-    pushToast('Expense Logged', `${created.title} (${formatMoney(created.amount)}) recorded.`);
-    return created;
+  const addExpense = async (expenseData) => {
+    try {
+      const data = await api('/api/expenses', { method: 'POST', body: expenseData });
+      setExpenses((prev) => [data.expense, ...prev]);
+      pushToast('Expense logged', `${data.expense.title} recorded.`);
+      return data.expense;
+    } catch (error) {
+      return fail(error, 'Could not save the expense');
+    }
   };
 
-  const updateBusinessSettings = (patch) => {
-    setBusinesses((prev) => prev.map((b) => (b.id === activeBusinessId ? { ...b, ...patch } : b)));
-    pushToast('Business Settings Saved', 'Updated store profile and tax configuration.');
+  const updateBusinessSettings = async (patch) => {
+    try {
+      const data = await api('/api/settings', { method: 'PATCH', body: { business: patch } });
+      setActiveBusiness((current) => ({ ...current, ...data.business }));
+      setBusinesses((prev) => prev.map((business) => (business.id === data.business.id ? { ...business, ...data.business } : business)));
+      pushToast('Business settings saved', 'This workspace profile was updated.');
+    } catch (error) {
+      fail(error, 'Could not save settings');
+    }
   };
 
-  const updateUserProfile = (patch) => {
-    setUserProfile((prev) => ({ ...prev, ...patch }));
-    pushToast('Profile Updated', 'Your personal account settings have been saved.');
+  const updateUserProfile = async (patch) => {
+    try {
+      const data = await api('/api/account', { method: 'PATCH', body: { fullName: patch.name, phone: patch.phone } });
+      setUserProfile(profileFrom(data.user, auth.membership));
+      setAuth((current) => ({ ...current, user: data.user }));
+      pushToast('Profile updated', 'Your account details were saved.');
+    } catch (error) {
+      fail(error, 'Could not update your profile');
+    }
+  };
+
+  const setAppearance = (next) => {
+    setAppearanceState(next);
+    api('/api/settings', { method: 'PATCH', body: { appearance: next } }).catch((error) => {
+      pushToast('Appearance was not saved', error.message, 'error');
+    });
   };
 
   const value = {
+    auth,
+    workspaceReady,
+    refreshSession,
+    signOut,
+    entitlements: auth.entitlements || {},
+    accessMode: auth.accessMode || 'none',
+    subscription: auth.subscription || null,
     businesses,
     activeBusiness,
-    activeBusinessId,
+    activeBusinessId: activeBusiness.id,
     setActiveBusinessId,
     currencyMeta,
     formatMoney,

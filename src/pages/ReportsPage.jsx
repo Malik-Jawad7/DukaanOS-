@@ -11,7 +11,7 @@ import {
 } from 'recharts';
 import { Download, FileSpreadsheet, TrendingUp, ShoppingBag, Boxes, Wallet } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../context/AppContext';
-import { SALES_PURCHASES_SERIES } from '../data/mockData';
+import { buildActivitySeries } from '../lib/series';
 import PageHeader from '../components/ui/PageHeader';
 import DateRangeFilter from '../components/ui/DateRangeFilter';
 import { Card, CardHeader } from '../components/ui/Card';
@@ -28,22 +28,18 @@ const REPORT_TABS = [
 ];
 
 export default function ReportsPage() {
-  const { sales, purchases, products, expenses, formatMoney, pushToast } = useApp();
+  const { sales, purchases, products, expenses, formatMoney, pushToast, entitlements } = useApp();
   const [activeTab, setActiveTab] = useState('pnl');
   const [dateRange, setDateRange] = useState('90D');
   const [customRange, setCustomRange] = useState({ from: '2026-10-01', to: '2026-12-07' });
 
   const chartSeries = useMemo(() => {
-    const base = SALES_PURCHASES_SERIES[dateRange] || SALES_PURCHASES_SERIES['90D'];
-    return base.map((row) => {
-      const cogs = Math.round(row.sales * 0.78);
-      return {
-        ...row,
-        cogs,
-        netProfit: row.sales - cogs - row.expenses,
-      };
-    });
-  }, [dateRange]);
+    const activity = buildActivitySeries(sales, purchases, expenses, dateRange, customRange, products);
+    return activity.points.map((row) => ({
+      ...row,
+      netProfit: row.sales - row.cogs - row.expenses,
+    }));
+  }, [sales, purchases, expenses, products, dateRange, customRange]);
 
   const pnlTotals = useMemo(() => {
     const revenue = chartSeries.reduce((s, r) => s + r.sales, 0);
@@ -54,9 +50,22 @@ export default function ReportsPage() {
     return { revenue, cogs, opex, gross, net };
   }, [chartSeries]);
 
-  const handleExport = (format) => {
-    const label = REPORT_TABS.find((t) => t.id === activeTab)?.label || 'Report';
-    pushToast(`Exported ${format}`, `${label} (${dateRange}) downloaded as ${format.toLowerCase()}.`);
+  const handleExport = () => {
+    if (!entitlements?.export) {
+      pushToast('Export is not on this plan', 'Upgrade to Growth or Business to download this workspace.', 'error');
+      return;
+    }
+    const rows = activeTab === 'purchases' ? purchases : activeTab === 'inventory' ? products : activeTab === 'expenses' ? expenses : sales;
+    const header = Object.keys(rows[0] || { empty: '' }).join(',');
+    const body = rows.map((row) => Object.values(row).map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
+    const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dukaanos-${activeTab}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    pushToast('CSV downloaded', 'The file contains this workspace only.');
   };
 
   return (
@@ -72,11 +81,11 @@ export default function ReportsPage() {
               customRange={customRange}
               onCustomChange={setCustomRange}
             />
-            <Button variant="secondary" onClick={() => handleExport('CSV')}>
+            <Button variant="secondary" onClick={handleExport}>
               <FileSpreadsheet className="h-4 w-4" />
               Export CSV
             </Button>
-            <Button onClick={() => handleExport('PDF')}>
+            <Button onClick={() => pushToast('PDF export is not available', 'Use CSV. A PDF file is not generated.', 'error')}>
               <Download className="h-4 w-4" />
               Export PDF
             </Button>
@@ -107,8 +116,13 @@ export default function ReportsPage() {
         })}
       </div>
 
-      {/* Profit & Loss */}
-      {activeTab === 'pnl' && (
+      {activeTab === 'pnl' && !entitlements.analytics && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
+          Profit and loss analytics are included on Growth and Business. Sales, purchase, inventory, and expense lists on this page still use this workspace.
+        </div>
+      )}
+
+      {activeTab === 'pnl' && entitlements.analytics && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <Card className="lg:col-span-2">

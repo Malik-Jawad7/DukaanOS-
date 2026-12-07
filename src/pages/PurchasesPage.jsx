@@ -59,6 +59,7 @@ export default function PurchasesPage() {
 
   const handleAddLine = () => {
     const prod = products.find((p) => !items.some((i) => i.productId === p.id)) || products[0];
+    if (!prod) return;
     setItems((prev) => [
       ...prev,
       { productId: prod.id, qty: 10, unitCost: prod.purchasePrice },

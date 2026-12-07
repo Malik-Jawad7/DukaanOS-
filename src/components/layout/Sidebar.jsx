@@ -18,25 +18,31 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   History,
+  BadgeCheck,
 } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
 
 export const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true, group: 'ops' },
-  { to: '/sales', label: 'Sales', icon: Receipt, group: 'ops' },
-  { to: '/purchases', label: 'Purchases', icon: ShoppingBag, group: 'ops' },
-  { to: '/inventory', label: 'Inventory', icon: Boxes, group: 'ops' },
-  { to: '/payments', label: 'Payments', icon: CreditCard, end: true, group: 'payments' },
-  { to: '/payments/received', label: 'Payments Received', icon: ArrowDownLeft, group: 'payments' },
-  { to: '/payments/sent', label: 'Payments Sent', icon: ArrowUpRight, group: 'payments' },
-  { to: '/payments/history', label: 'Transactions', icon: History, group: 'payments' },
-  { to: '/customers', label: 'Customers', icon: Users, group: 'accounts' },
-  { to: '/suppliers', label: 'Suppliers', icon: Truck, group: 'accounts' },
-  { to: '/expenses', label: 'Expenses', icon: Wallet, group: 'accounts' },
-  { to: '/reports', label: 'Reports', icon: BarChart3, group: 'accounts' },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, end: true, group: 'ops' },
+  { to: '/sales', label: 'Sales', icon: Receipt, group: 'ops', feature: 'sales' },
+  { to: '/purchases', label: 'Purchases', icon: ShoppingBag, group: 'ops', feature: 'purchases' },
+  { to: '/inventory', label: 'Inventory', icon: Boxes, group: 'ops', feature: 'inventory' },
+  { to: '/payments', label: 'Payments', icon: CreditCard, end: true, group: 'payments', feature: 'payments' },
+  { to: '/payments/received', label: 'Payments Received', icon: ArrowDownLeft, group: 'payments', feature: 'payments' },
+  { to: '/payments/sent', label: 'Payments Sent', icon: ArrowUpRight, group: 'payments', feature: 'payments' },
+  { to: '/payments/history', label: 'Transactions', icon: History, group: 'payments', feature: 'payments' },
+  { to: '/customers', label: 'Customers', icon: Users, group: 'accounts', feature: 'customers' },
+  { to: '/suppliers', label: 'Suppliers', icon: Truck, group: 'accounts', feature: 'suppliers' },
+  { to: '/expenses', label: 'Expenses', icon: Wallet, group: 'accounts', feature: 'expenses' },
+  { to: '/reports', label: 'Reports', icon: BarChart3, group: 'accounts', feature: 'reports' },
+  { to: '/billing', label: 'Subscription', icon: BadgeCheck, group: 'accounts' },
   { to: '/settings', label: 'Settings', icon: Settings, group: 'accounts' },
 ];
 
 export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
+  const { entitlements, subscription } = useApp();
+  const visible = NAV_ITEMS.filter((item) => !item.feature || entitlements?.[item.feature]);
+  const group = (name) => visible.filter((item) => item.group === name);
   return (
     <>
       {/* Mobile backdrop */}
@@ -55,7 +61,7 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
         {/* Brand header */}
         <div className="h-16 flex items-center justify-between px-4 border-b border-slate-800/80 shrink-0">
           <NavLink
-            to="/"
+            to="/dashboard"
             onClick={onCloseMobile}
             className="flex items-center gap-2.5 min-w-0"
           >
@@ -69,7 +75,7 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
                     DukaanOS
                   </span>
                   <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
-                    Pro
+                    {subscription?.planName || 'Workspace'}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 truncate">Commerce Suite</p>
@@ -94,20 +100,24 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
               Operations
             </p>
           )}
-          {NAV_ITEMS.filter((i) => i.group === 'ops').map((item) => (
+          {group('ops').map((item) => (
             <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
           ))}
 
-          {!collapsed ? (
-            <p className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
-              Payments & Ledger
-            </p>
-          ) : (
-            <div className="my-3 border-t border-slate-800/80" />
+          {group('payments').length > 0 && (
+            <>
+              {!collapsed ? (
+                <p className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+                  Payments & Ledger
+                </p>
+              ) : (
+                <div className="my-3 border-t border-slate-800/80" />
+              )}
+              {group('payments').map((item) => (
+                <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
+              ))}
+            </>
           )}
-          {NAV_ITEMS.filter((i) => i.group === 'payments').map((item) => (
-            <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
-          ))}
 
           {!collapsed ? (
             <p className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
@@ -116,7 +126,7 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
           ) : (
             <div className="my-3 border-t border-slate-800/80" />
           )}
-          {NAV_ITEMS.filter((i) => i.group === 'accounts').map((item) => (
+          {group('accounts').map((item) => (
             <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
           ))}
         </nav>

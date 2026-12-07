@@ -163,7 +163,7 @@ export default function CustomersPage() {
         <StatCard
           label="Lifetime Customer Sales"
           value={formatMoney(summary.totalSales)}
-          trend="+16.4%"
+          trend={customers.length ? `${customers.length} accounts` : 'No customers'}
           trendLabel="Cumulative revenue"
           icon={CreditCard}
           positive

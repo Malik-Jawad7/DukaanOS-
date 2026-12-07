@@ -74,7 +74,20 @@ export default function InventoryPage() {
     const totalUnits = products.reduce((sum, p) => sum + p.stock, 0);
     const inventoryValue = products.reduce((sum, p) => sum + p.stock * p.purchasePrice, 0);
     const lowOrOut = products.filter((p) => p.stock <= p.minStock).length;
-    return { totalSKUs, totalUnits, inventoryValue, lowOrOut };
+    const byCategory = new Map();
+    for (const product of products) {
+      byCategory.set(product.category, (byCategory.get(product.category) || 0) + Number(product.stock || 0));
+    }
+    let topCategory = 'None yet';
+    let topUnits = 0;
+    for (const [name, units] of byCategory) {
+      if (units > topUnits) {
+        topCategory = name;
+        topUnits = units;
+      }
+    }
+    const topShare = totalUnits > 0 ? Math.round((topUnits / totalUnits) * 100) : 0;
+    return { totalSKUs, totalUnits, inventoryValue, lowOrOut, topCategory, topShare };
   }, [products]);
 
   const openAdd = () => {
@@ -237,9 +250,9 @@ export default function InventoryPage() {
         />
         <StatCard
           label="Top Category"
-          value="Pantry & Staples"
-          trend="38% of volume"
-          trendLabel="Fastest turnover"
+          value={stats.topCategory}
+          trend={stats.totalUnits > 0 ? `${stats.topShare}% of units` : 'No stock yet'}
+          trendLabel="On-hand units"
           icon={Tag}
           positive
         />

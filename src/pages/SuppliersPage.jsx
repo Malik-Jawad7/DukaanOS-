@@ -152,15 +152,15 @@ export default function SuppliersPage() {
         <StatCard
           label="Verified Suppliers"
           value={suppliers.length}
-          trend="Active vendors"
-          trendLabel="Across 5 categories"
+          trend={suppliers.length ? 'In this workspace' : 'None yet'}
+          trendLabel="Vendor directory"
           icon={Truck}
           positive
         />
         <StatCard
           label="Cumulative Procurement"
           value={formatMoney(summary.totalSupplied)}
-          trend="On-time 97%"
+          trend={suppliers.length ? `${suppliers.length} vendors` : 'No vendors'}
           trendLabel="Total supplied value"
           icon={CheckCircle2}
           positive

@@ -1,0 +1,67 @@
+# DukaanOS
+
+Multi-tenant business workspace. Each customer has an account, one organization, a subscription, and records that other customers cannot read.
+
+## Stack and runtime
+
+- React 19, Vite 6, Tailwind 4, React Router 7
+- Node.js API on 127.0.0.1:8787, proxied by Vite at http://localhost:5173/api
+- SQLite via `node:sqlite` at `server/data/dukaanos.sqlite`
+- PostgreSQL/Supabase SQL with row level security in `supabase/migrations`. The React app does not talk to Supabase until that project is configured. Do not put the secret server key in frontend env.
+
+## How to run / test / build
+
+```bash
+npm install
+copy .env.example .env
+npm run dev
+npm test
+npm run build
+```
+
+`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set.
+
+## Folder map
+
+- `src/pages` dashboard modules, marketing, auth, billing, admin
+- `src/context/AppContext.jsx` session and tenant data for the existing screens
+- `shared/plans.js` catalogue seeded into `subscription_plans`
+- `server/` API, SQLite schema, tenant checks
+- `supabase/migrations` Postgres policies for a later direct-database deployment
+
+## Key flows and business rules
+
+- Register, verify email, sign in. Unverified users cannot sign in.
+- No organization until a plan is chosen. Trial is once per email (`trial_claims`).
+- Paid plans stay `pending` until test confirmation (`PAYMENTS_MODE=test` and the phrase `CONFIRM TEST PAYMENT`) or a signed webhook. The browser cannot mark a payment successful.
+- Expired, cancelled, and past-due workspaces can still be read. Writes return 403. Data is not deleted.
+- Every business query is filtered by the session organization id.
+
+## Auth / tenancy / payments constraints
+
+- Passwords are scrypt hashes. Session token is an HttpOnly cookie. The database stores only a hash of that token.
+- Platform admins are emails in `PLATFORM_ADMIN_EMAILS`. There is no shared admin password.
+- Card numbers, CVV, PINs, and one-time passwords are rejected on payment notes.
+- Cross-organization ids in the request body are ignored.
+
+## Env vars
+
+See `.env.example`. Names: `NODE_ENV`, `HOST`, `PORT`, `APP_ORIGIN`, `SESSION_SECRET`, `PAYMENTS_MODE`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_PROVIDER`, `PLATFORM_ADMIN_EMAILS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `DUKAANOS_DB_PATH`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
+
+SMTP names are reserved. The server does not send mail yet. Development shows the verification link. Production does not.
+
+## Do not change
+
+- Do not activate a paid plan from a button click without server confirmation.
+- Do not load one customer's rows into another session.
+- Do not commit `.env`, `server/data`, or the Supabase secret key.
+
+## Current WIP + next steps
+
+- Local API and RLS migration are in place. Supabase Auth is not connected.
+- Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
+- Mail delivery is not connected.
+
+## Recent decisions
+
+- 2026-12-08: Node API plus SQLite is the running backend because no Supabase project credentials were configured. Postgres RLS is the migration to apply before any direct client access.

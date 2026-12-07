@@ -27,6 +27,7 @@ export default function Topbar({ onOpenMobileNav }) {
     notifications,
     markAllNotificationsRead,
     userProfile,
+    signOut,
     products,
     customers,
     suppliers,
@@ -255,7 +256,6 @@ export default function Topbar({ onOpenMobileNav }) {
                     onClick={() => {
                       setActiveBusinessId(biz.id);
                       setBizOpen(false);
-                      pushToast('Workspace Switched', `Active entity: ${biz.name} (${biz.currency})`);
                     }}
                     className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-slate-50 transition-colors cursor-pointer"
                   >
@@ -341,7 +341,7 @@ export default function Topbar({ onOpenMobileNav }) {
             </div>
             <div className="hidden sm:block text-left leading-tight">
               <p className="text-xs font-semibold text-slate-900">{userProfile.name}</p>
-              <p className="text-[10px] text-slate-500">Admin</p>
+              <p className="text-[10px] text-slate-500 capitalize">{userProfile.role}</p>
             </div>
             <ChevronDown className="h-3.5 w-3.5 text-slate-400 hidden sm:block" />
           </button>
@@ -355,13 +355,13 @@ export default function Topbar({ onOpenMobileNav }) {
               <button
                 type="button"
                 onClick={() => {
-                  navigate('/settings');
+                  navigate('/account');
                   setProfileOpen(false);
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 <User className="h-3.5 w-3.5 text-slate-400" />
-                <span>My Profile</span>
+                <span>Account</span>
               </button>
               <button
                 type="button"
@@ -377,9 +377,10 @@ export default function Topbar({ onOpenMobileNav }) {
               <div className="my-1 border-t border-slate-100" />
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   setProfileOpen(false);
-                  pushToast('Demo Session', 'Authentication is disabled in this frontend preview.');
+                  await signOut();
+                  navigate('/signin');
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-rose-600 hover:bg-rose-50 cursor-pointer"
               >

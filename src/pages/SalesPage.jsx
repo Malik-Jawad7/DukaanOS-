@@ -103,13 +103,15 @@ export default function SalesPage() {
 
   const handleAddLine = () => {
     const nextProd = products.find((p) => !lineItems.some((l) => l.productId === p.id)) || products[0];
+    if (!nextProd) return;
     setLineItems((prev) => [...prev, { productId: nextProd.id, qty: 1 }]);
   };
 
-  const handleCreateSale = (e) => {
+  const handleCreateSale = async (e) => {
     e.preventDefault();
     if (draftSalePreview.items.length === 0) return;
-    const created = addSale(draftSalePreview);
+    const created = await addSale(draftSalePreview);
+    if (!created) return;
     setPreviewSale(created);
     setCreateOpen(false);
     setDiscount(0);
@@ -205,7 +207,7 @@ export default function SalesPage() {
         <StatCard
           label="Average Order Value"
           value={formatMoney(overview.avgOrder)}
-          trend="+5.4%"
+          trend={sales.length ? `${sales.length} invoices` : 'No invoices'}
           trendLabel="Per transaction"
           icon={CreditCard}
           positive

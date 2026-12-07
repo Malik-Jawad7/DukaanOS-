@@ -24,7 +24,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../context/AppContext';
-import { SALES_PURCHASES_SERIES } from '../data/mockData';
+import { buildActivitySeries } from '../lib/series';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import { Card, CardHeader } from '../components/ui/Card';
@@ -38,52 +38,29 @@ export default function DashboardPage() {
   const [dateRange, setDateRange] = useState('30D');
   const [customRange, setCustomRange] = useState({ from: '2026-11-01', to: '2026-12-07' });
 
-  const chartData = useMemo(() => {
-    return SALES_PURCHASES_SERIES[dateRange] || SALES_PURCHASES_SERIES['30D'];
-  }, [dateRange]);
+  const activity = useMemo(
+    () => buildActivitySeries(sales, purchases, expenses, dateRange, customRange, products),
+    [sales, purchases, expenses, dateRange, customRange, products]
+  );
+  const chartData = activity.points;
 
   const metrics = useMemo(() => {
-    const chartSales = chartData.reduce((acc, row) => acc + row.sales, 0);
-    const chartPurchases = chartData.reduce((acc, row) => acc + row.purchases, 0);
-    const chartExpenses = chartData.reduce((acc, row) => acc + row.expenses, 0);
-
-    // Blend live session entries for immediate responsiveness when user adds records
-    const liveSalesDelta = sales.slice(0, Math.max(0, sales.length - 8)).reduce((s, r) => s + calcSaleTotals(r).total, 0);
-    const livePurchasesDelta = purchases
-      .slice(0, Math.max(0, purchases.length - 5))
-      .reduce((s, r) => s + r.totalCost, 0);
-    const liveExpensesDelta = expenses
-      .slice(0, Math.max(0, expenses.length - 7))
-      .reduce((s, r) => s + r.amount, 0);
-
-    // Completed payment inflows/outflows (distinct from invoiced sales revenue)
-    const settledInflowDelta = payments
-      .slice(0, Math.max(0, payments.length - 12))
-      .filter((p) => p.direction === 'received' && p.status === 'Completed')
-      .reduce((s, p) => s + p.amountReceived, 0);
-    const settledOutflowDelta = payments
-      .slice(0, Math.max(0, payments.length - 12))
-      .filter((p) => p.direction === 'sent' && p.status === 'Completed')
-      .reduce((s, p) => s + p.amountPaid, 0);
-
-    const totalSales = chartSales + liveSalesDelta;
-    const totalPurchases = chartPurchases + livePurchasesDelta;
-    const totalExpenses = chartExpenses + liveExpensesDelta;
-    // Estimate Cost of Goods Sold from catalog margin (~78% COGS) rather than raw inventory restock purchases
-    const avgCogsRatio = 0.78;
-    const estimatedCogs = Math.round(totalSales * avgCogsRatio);
-    const grossProfit = totalSales - estimatedCogs;
-    const netProfit = grossProfit - totalExpenses;
-
+    const { sales: totalSales, purchases: totalPurchases, expenses: totalExpenses, cogs } = activity.totals;
+    const inflow = payments
+      .filter((payment) => payment.direction === 'received' && payment.status === 'Completed')
+      .reduce((sum, payment) => sum + payment.amountReceived, 0);
+    const outflow = payments
+      .filter((payment) => payment.direction === 'sent' && payment.status === 'Completed')
+      .reduce((sum, payment) => sum + payment.amountPaid, 0);
     return {
       totalSales,
       totalPurchases,
-      grossProfit,
-      netProfit,
+      grossProfit: totalSales - cogs,
+      netProfit: totalSales - cogs - totalExpenses,
       totalExpenses,
-      cashBalance: activeBusiness.cashBalance + settledInflowDelta - settledOutflowDelta - liveExpensesDelta,
+      cashBalance: Number(activeBusiness.cashBalance || 0) + inflow - outflow,
     };
-  }, [chartData, sales, purchases, expenses, payments, activeBusiness]);
+  }, [activity, payments, activeBusiness]);
 
   const topProducts = useMemo(() => {
     return [...products]
@@ -225,8 +202,8 @@ export default function DashboardPage() {
         <StatCard
           label="Total Sales"
           value={formatMoney(metrics.totalSales)}
-          trend="+14.2%"
-          trendLabel={`vs prior ${dateRange}`}
+          trend={`${activity.totals.salesCount} invoices`}
+          trendLabel="In this range"
           icon={TrendingUp}
           positive
           accent="emerald"
@@ -234,8 +211,8 @@ export default function DashboardPage() {
         <StatCard
           label="Total Purchases"
           value={formatMoney(metrics.totalPurchases)}
-          trend="+6.8%"
-          trendLabel="Inventory restocked"
+          trend={`${activity.totals.purchaseCount} orders`}
+          trendLabel="In this range"
           icon={ShoppingBag}
           positive
         />
@@ -251,7 +228,7 @@ export default function DashboardPage() {
         <StatCard
           label="Net Profit"
           value={formatMoney(metrics.netProfit)}
-          trend="+11.4%"
+          trend={`${activity.totals.salesCount} invoices`}
           trendLabel="After operating expenses"
           icon={Landmark}
           positive={metrics.netProfit >= 0}
@@ -260,7 +237,7 @@ export default function DashboardPage() {
         <StatCard
           label="Total Expenses"
           value={formatMoney(metrics.totalExpenses)}
-          trend="-2.1%"
+          trend={`${activity.totals.expenseCount} entries`}
           trendLabel="Operating overhead"
           icon={Wallet}
           positive
@@ -467,7 +444,7 @@ export default function DashboardPage() {
             {topProducts.map((prod, idx) => {
               const revenue = prod.soldUnits * prod.sellingPrice;
               const maxRev = topProducts[0].soldUnits * topProducts[0].sellingPrice;
-              const pct = Math.max(12, Math.round((revenue / maxRev) * 100));
+              const pct = maxRev > 0 ? Math.max(8, Math.round((revenue / maxRev) * 100)) : 0;
               return (
                 <div key={prod.id} className="space-y-1.5">
                   <div className="flex items-center justify-between gap-3 text-xs">
