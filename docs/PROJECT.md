@@ -19,7 +19,7 @@ npm test
 npm run build
 ```
 
-`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set.
+`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set. `npm run seed:plans` creates four local test workspaces and writes passwords to `server/data/test-accounts.local.txt`. It refuses to run when `NODE_ENV=production`.
 
 ## Folder map
 
@@ -61,7 +61,10 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 - Local API and RLS migration are in place. Supabase Auth is not connected.
 - Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
 - Mail delivery is not connected.
+- Shop payments can be Cash, bank transfer, card, Easypaisa, JazzCash, or Raast. A receipt does not verify a payment.
+- Sales reject insufficient stock. Stock adjustments are stored per organization.
 
 ## Recent decisions
 
 - 2026-12-08: Node API plus SQLite is the running backend because no Supabase project credentials were configured. Postgres RLS is the migration to apply before any direct client access.
+- 2026-12-08: Development plan accounts are seeded locally and kept out of git. Production checkout still requires server-side payment confirmation.

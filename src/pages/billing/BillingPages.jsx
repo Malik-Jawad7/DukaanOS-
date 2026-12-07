@@ -124,7 +124,7 @@ export function CheckoutPage() {
 }
 
 export function BillingPage() {
-  const { refreshSession } = useApp();
+  const { auth, refreshSession } = useApp();
   const navigate = useNavigate();
   const [billing, setBilling] = useState(null);
   const [error, setError] = useState('');
@@ -219,6 +219,27 @@ export function BillingPage() {
           <span>Cancel the subscription. Business records stay, and new entries stop.</span>
         </label>
         <Button className="mt-3" variant="danger" disabled={!cancelArmed} onClick={cancel}>Cancel subscription</Button>
+        {import.meta.env.DEV && auth.user?.email?.endsWith('@dukaanos.test') && (
+          <div className="mt-6 rounded-xl border border-dashed border-slate-300 p-4">
+            <p className="text-sm font-medium">Development test</p>
+            <p className="mt-1 text-sm text-slate-500">Expire this test workspace now. This control is hidden in production and does not work for customer accounts.</p>
+            <Button
+              className="mt-3"
+              variant="secondary"
+              onClick={async () => {
+                try {
+                  await api('/api/dev/expire-subscription', { method: 'POST', body: {} });
+                  await refreshSession();
+                  load();
+                } catch (err) {
+                  setError(err.message);
+                }
+              }}
+            >
+              Expire this test subscription
+            </Button>
+          </div>
+        )}
       </section>
       <section className="rounded-2xl border border-slate-200 bg-white p-5">
         <h2 className="font-semibold">Payment history</h2>

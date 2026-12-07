@@ -10,19 +10,35 @@ import { useApp } from '../../context/AppContext';
 const TYPES = ['Retail shop', 'Grocery', 'Wholesale', 'Distribution', 'Electronics', 'Pharmacy', 'Restaurant', 'Services', 'Other'];
 const COUNTRIES = ['Pakistan', 'United Arab Emirates', 'Saudi Arabia', 'United Kingdom', 'United States', 'Canada', 'Other'];
 
-function AuthShell({ title, subtitle, children }) {
+function AuthShell({ title, subtitle, children, wide = false }) {
   return (
-    <div className="min-h-screen bg-[#F7F6F3] px-4 py-8">
-      <div className="mx-auto flex max-w-md flex-col">
-        <LogoMark />
-        <div className="mt-8 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-          <h1 className="font-display text-2xl font-bold text-slate-950">{title}</h1>
-          <p className="mt-1 text-sm text-slate-500">{subtitle}</p>
-          <div className="mt-6">{children}</div>
+    <div className="min-h-screen bg-[#F4F1EA] lg:grid lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+      <aside className="hidden flex-col justify-between bg-[#0B1324] px-10 py-12 text-white lg:flex">
+        <LogoMark light />
+        <div>
+          <p className="font-display text-4xl font-bold leading-tight">Complete control of your business.</p>
+          <p className="mt-4 max-w-sm text-sm leading-6 text-slate-300">One account. One workspace. Sales, stock, and payments stay with the business that created them.</p>
+        </div>
+        <p className="text-xs text-slate-500">DukaanOS</p>
+      </aside>
+      <div className="flex items-center justify-center px-4 py-10">
+        <div className={`w-full ${wide ? 'max-w-xl' : 'max-w-md'}`}>
+          <div className="mb-6 lg:hidden"><LogoMark /></div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+            <h1 className="font-display text-2xl font-bold text-slate-950">{title}</h1>
+            <p className="mt-1.5 text-sm leading-6 text-slate-500">{subtitle}</p>
+            <div className="mt-6">{children}</div>
+          </div>
         </div>
       </div>
     </div>
   );
+}
+
+function FormNote({ tone = 'error', children }) {
+  if (!children) return null;
+  const toneClass = tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-rose-200 bg-rose-50 text-rose-700';
+  return <p className={`rounded-lg border px-3 py-2 text-sm ${toneClass}`}>{children}</p>;
 }
 
 export function SignInPage() {
@@ -58,7 +74,7 @@ export function SignInPage() {
         <Field label="Password">
           <input type="password" autoComplete="current-password" required className={inputClass} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
-        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <FormNote>{error}</FormNote>
         <Button type="submit" className="w-full" disabled={pending}>{pending ? 'Signing in…' : 'Sign in'}</Button>
       </form>
       <div className="mt-4 flex justify-between text-sm">
@@ -97,26 +113,30 @@ export function SignUpPage() {
   };
 
   return (
-    <AuthShell title="Create your account" subtitle="We will not mark this account verified until the email link is used.">
+    <AuthShell wide title="Create your account" subtitle="We will not mark this account verified until the email link is used.">
       <form onSubmit={onSubmit} className="space-y-4">
-        <Field label="Full name"><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
-        <Field label="Business email"><input type="email" required autoComplete="email" className={inputClass} value={form.email} onChange={set('email')} /></Field>
-        <Field label="Password" hint="At least 8 characters, with a letter and a number.">
-          <input type="password" required autoComplete="new-password" className={inputClass} value={form.password} onChange={set('password')} />
-        </Field>
-        <Field label="Confirm password"><input type="password" required autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
-        <Field label="Business name"><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
-        <Field label="Business type">
-          <select className={inputClass} value={form.businessType} onChange={set('businessType')}>
-            {TYPES.map((type) => <option key={type}>{type}</option>)}
-          </select>
-        </Field>
-        <Field label="Country">
-          <select className={inputClass} value={form.country} onChange={set('country')}>
-            {COUNTRIES.map((country) => <option key={country}>{country}</option>)}
-          </select>
-        </Field>
-        {error && <p className="text-sm text-rose-600">{error}</p>}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Full name"><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
+          <Field label="Business email"><input type="email" required autoComplete="email" className={inputClass} value={form.email} onChange={set('email')} /></Field>
+          <Field label="Password" hint="At least 8 characters, with a letter and a number.">
+            <input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.password} onChange={set('password')} />
+          </Field>
+          <Field label="Confirm password"><input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
+          <Field label="Business name"><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
+          <Field label="Business type">
+            <select className={inputClass} value={form.businessType} onChange={set('businessType')}>
+              {TYPES.map((type) => <option key={type}>{type}</option>)}
+            </select>
+          </Field>
+          <div className="sm:col-span-2">
+            <Field label="Country">
+              <select className={inputClass} value={form.country} onChange={set('country')}>
+                {COUNTRIES.map((country) => <option key={country}>{country}</option>)}
+              </select>
+            </Field>
+          </div>
+        </div>
+        <FormNote>{error}</FormNote>
         <Button type="submit" className="w-full" disabled={pending}>{pending ? 'Creating account…' : 'Create account'}</Button>
       </form>
       <p className="mt-4 text-sm text-slate-600">Already registered? <Link to="/signin" className="font-semibold text-emerald-700">Sign in</Link></p>

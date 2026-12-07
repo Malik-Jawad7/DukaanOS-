@@ -33,6 +33,11 @@ export default function PurchasesPage() {
     }
   }, [location.state]);
 
+  useEffect(() => {
+    if (supplierId && suppliers.some((supplier) => supplier.id === supplierId)) return;
+    if (suppliers[0]) setSupplierId(suppliers[0].id);
+  }, [suppliers, supplierId]);
+
   const filteredPurchases = useMemo(() => {
     return purchases.filter((po) => {
       const q = search.trim().toLowerCase();
@@ -238,6 +243,7 @@ export default function PurchasesPage() {
                 onChange={(e) => setSupplierId(e.target.value)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:border-emerald-500"
               >
+                {suppliers.length === 0 && <option value="">No suppliers yet</option>}
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.paymentTerms})

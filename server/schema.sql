@@ -171,6 +171,15 @@ CREATE TABLE IF NOT EXISTS inventory (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS inventory_adjustments (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  delta REAL NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS customers (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL REFERENCES organizations(id),

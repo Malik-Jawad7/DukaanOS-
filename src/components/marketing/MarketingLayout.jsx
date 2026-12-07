@@ -81,27 +81,48 @@ export default function MarketingLayout() {
         </div>
       )}
       <Outlet />
-      <footer className="border-t border-slate-200 bg-[#0B1324] text-slate-300">
-        <div className="mx-auto grid max-w-6xl gap-8 px-4 py-12 sm:px-6 md:grid-cols-4">
-          <div className="md:col-span-2">
+      <footer className="border-t border-slate-800 bg-[#0B1324] text-slate-300">
+        <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="sm:col-span-2">
             <LogoMark to="/" light />
-            <p className="mt-3 max-w-sm text-sm text-slate-400">Complete control of your business. Sales, stock, purchases, and payments in one workspace per customer.</p>
+            <p className="mt-4 max-w-xs text-sm leading-6 text-slate-400">Complete control of your business. Each customer gets a separate workspace for sales, stock, purchases, and payments.</p>
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Product</p>
-            <div className="mt-3 flex flex-col gap-2 text-sm">
-              <Link to="/features">Features</Link>
-              <Link to="/pricing">Pricing</Link>
-              <Link to="/signup">Get Started</Link>
+            <div className="mt-4 flex flex-col gap-2.5 text-sm">
+              <Link className="hover:text-white" to="/features">Features</Link>
+              <Link className="hover:text-white" to="/solutions">Solutions</Link>
+              <Link className="hover:text-white" to="/pricing">Pricing</Link>
+              <Link className="hover:text-white" to="/signup">Get Started</Link>
             </div>
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Company</p>
-            <div className="mt-3 flex flex-col gap-2 text-sm">
-              <Link to="/about">About</Link>
-              <Link to="/contact">Contact</Link>
-              <Link to="/signin">Sign In</Link>
+            <div className="mt-4 flex flex-col gap-2.5 text-sm">
+              <Link className="hover:text-white" to="/about">About</Link>
+              <Link className="hover:text-white" to="/contact">Contact</Link>
+              <Link className="hover:text-white" to="/signin">Sign In</Link>
             </div>
+          </div>
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Legal</p>
+            <div className="mt-4 flex flex-col gap-2.5 text-sm">
+              <Link className="hover:text-white" to="/privacy">Privacy</Link>
+              <Link className="hover:text-white" to="/terms">Terms</Link>
+            </div>
+          </div>
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Contact</p>
+            <div className="mt-4 flex flex-col gap-2.5 text-sm">
+              <Link className="hover:text-white" to="/contact">Send a message</Link>
+              <p className="text-slate-400">Social accounts are not published. Use the contact form.</p>
+            </div>
+          </div>
+        </div>
+        <div className="border-t border-white/10">
+          <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p>© {new Date().getFullYear()} DukaanOS. All rights reserved.</p>
+            <p>Sales, inventory, and billing for one business at a time.</p>
           </div>
         </div>
       </footer>

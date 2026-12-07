@@ -83,7 +83,7 @@ export default function ReceiptUpload({ value, onChange }) {
             <UploadCloud className="h-4 w-4" />
           </div>
           <p className="text-xs font-semibold text-slate-800">
-            Click to upload payment receipt or screenshot
+            Click to upload a receipt or screenshot. Uploading a file does not verify the payment.
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
             Supports JPG, PNG, or PDF up to 5 MB

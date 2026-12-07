@@ -6,7 +6,7 @@ import AppShell from './components/layout/AppShell';
 import ScreenState from './components/ui/ScreenState';
 import MarketingLayout from './components/marketing/MarketingLayout';
 import LandingPage from './pages/marketing/LandingPage';
-import { AboutPage, ContactPage, FeaturesPage, PricingPage, SolutionsPage } from './pages/marketing/SitePages';
+import { AboutPage, ContactPage, FeaturesPage, PricingPage, PrivacyPage, SolutionsPage, TermsPage } from './pages/marketing/SitePages';
 import { ForgotPasswordPage, ResetPasswordPage, SignInPage, SignUpPage, VerifyEmailPage } from './pages/auth/AuthPages';
 import { AccountPage, BillingPage, CheckoutPage, OnboardingPage, PlansPage, SuspendedPage } from './pages/billing/BillingPages';
 import AdminPage from './pages/admin/AdminPage';
@@ -84,6 +84,8 @@ function AppRoutes() {
         <Route path="/pricing" element={<PricingPage />} />
         <Route path="/about" element={<AboutPage />} />
         <Route path="/contact" element={<ContactPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
       </Route>
       <Route path="/signin" element={<SignInPage />} />
       <Route path="/signup" element={<SignUpPage />} />

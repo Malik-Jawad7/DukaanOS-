@@ -35,7 +35,7 @@ const EMPTY_FORM = {
 
 export default function InventoryPage() {
   const location = useLocation();
-  const { products, saveProduct, formatMoney } = useApp();
+  const { products, saveProduct, adjustStock, formatMoney } = useApp();
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -43,6 +43,9 @@ export default function InventoryPage() {
 
   const [modalOpen, setModalOpen] = useState(Boolean(location.state?.openNew));
   const [form, setForm] = useState(EMPTY_FORM);
+  const [adjustProductId, setAdjustProductId] = useState('');
+  const [adjustDelta, setAdjustDelta] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
 
   useEffect(() => {
     if (location.state?.openNew) {
@@ -257,6 +260,59 @@ export default function InventoryPage() {
           positive
         />
       </div>
+
+      <Card padding="p-4">
+        <form
+          className="grid gap-3 md:grid-cols-[minmax(0,1.4fr)_120px_minmax(0,1fr)_auto] md:items-end"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const productId = adjustProductId || products[0]?.id;
+            if (!productId) return;
+            adjustStock({ productId, delta: Number(adjustDelta), reason: adjustReason }).then((result) => {
+              if (result) {
+                setAdjustDelta('');
+                setAdjustReason('');
+              }
+            });
+          }}
+        >
+          <label className="block text-xs font-medium text-slate-700">
+            Stock adjustment
+            <select
+              className="mt-1 h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm"
+              value={adjustProductId || products[0]?.id || ''}
+              onChange={(event) => setAdjustProductId(event.target.value)}
+            >
+              {products.length === 0 && <option value="">Add a product first</option>}
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>{product.name} · {product.stock} on hand</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Change
+            <input
+              type="number"
+              required
+              value={adjustDelta}
+              onChange={(event) => setAdjustDelta(event.target.value)}
+              placeholder="+5 or -2"
+              className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </label>
+          <label className="block text-xs font-medium text-slate-700">
+            Reason
+            <input
+              required
+              value={adjustReason}
+              onChange={(event) => setAdjustReason(event.target.value)}
+              placeholder="Count correction"
+              className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm"
+            />
+          </label>
+          <Button type="submit" variant="secondary" disabled={!products.length}>Apply</Button>
+        </form>
+      </Card>
 
       {/* Filter Bar */}
       <Card padding="p-4">

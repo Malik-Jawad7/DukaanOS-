@@ -127,6 +127,34 @@ export function AboutPage() {
   );
 }
 
+export function PrivacyPage() {
+  return (
+    <main className="mx-auto max-w-3xl px-4 py-16 sm:px-6">
+      <h1 className="font-display text-4xl font-bold">Privacy</h1>
+      <div className="mt-6 space-y-4 text-sm leading-6 text-slate-600">
+        <p>DukaanOS stores the account, organization, and business records needed to run a workspace. A customer can see only the organization they belong to.</p>
+        <p>Passwords are stored as hashes. Session tokens stay in an HttpOnly cookie. Card numbers, CVV codes, PINs, and one-time passwords are rejected and are not stored.</p>
+        <p>Payment receipts are files you choose to attach to a payment record. Uploading a receipt does not mark that payment as verified.</p>
+        <p>Questions about your data go through the contact form. This page is the product policy for this application, not a claim about a separate legal entity.</p>
+      </div>
+    </main>
+  );
+}
+
+export function TermsPage() {
+  return (
+    <main className="mx-auto max-w-3xl px-4 py-16 sm:px-6">
+      <h1 className="font-display text-4xl font-bold">Terms</h1>
+      <div className="mt-6 space-y-4 text-sm leading-6 text-slate-600">
+        <p>A workspace is for the business that created it. You are responsible for the sales, stock, and payment records entered there.</p>
+        <p>The free trial is one seven-day period per eligible email. Paid plans stay inactive until the server confirms payment. Cancelling or letting a plan expire keeps the records and stops new operational writes.</p>
+        <p>Development test accounts and the labelled test payment phrase are for local testing. They are not a production payment method.</p>
+        <p>The service can suspend a workspace that abuses the platform. Use the contact form if you think a suspension is a mistake.</p>
+      </div>
+    </main>
+  );
+}
+
 export function ContactPage() {
   const [form, setForm] = useState({ name: '', email: '', company: '', message: '' });
   const [status, setStatus] = useState('');

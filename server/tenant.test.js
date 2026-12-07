@@ -304,6 +304,61 @@ test('platform admin routes reject customers and allow the configured admin emai
   assert.equal(overview.json.users > 0, true);
 });
 
+test('sales refuse short stock and invoice status updates the customer balance', async () => {
+  const owner = await verifiedUser('stock@shop.test', 'Stock Shop');
+  await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  await owner.send('/api/onboarding', {
+    method: 'POST',
+    body: {
+      businessName: 'Stock Shop',
+      businessType: 'Retail',
+      country: 'Pakistan',
+      address: '3 Market Road',
+      currency: 'PKR',
+      phone: '+92 300 1111111',
+      financialYear: 'July',
+      language: 'en',
+    },
+  });
+  const customer = await owner.send('/api/customers', { method: 'POST', body: { name: 'Khata Customer' } });
+  const product = await owner.send('/api/products', {
+    method: 'POST',
+    body: { name: 'Flour', sku: 'FLOUR-1', sellingPrice: 100, purchasePrice: 60, stock: 2, minStock: 1 },
+  });
+  const productId = product.json.products[0].id;
+  const short = await owner.send('/api/sales', {
+    method: 'POST',
+    body: { customerId: customer.json.customer.id, items: [{ productId, qty: 3 }], status: 'Pending' },
+  });
+  assert.equal(short.status, 400);
+  const sale = await owner.send('/api/sales', {
+    method: 'POST',
+    body: {
+      customerId: customer.json.customer.id,
+      items: [{ productId, qty: 2 }],
+      status: 'Pending',
+      paymentMethod: 'Easypaisa',
+    },
+  });
+  assert.equal(sale.status, 201);
+  assert.equal(sale.json.products.find((item) => item.id === productId).stock, 0);
+  const balance = sale.json.customers.find((item) => item.id === customer.json.customer.id).outstandingBalance;
+  assert.equal(balance > 0, true);
+  const paid = await owner.send(`/api/sales/${sale.json.sale.id}`, { method: 'PATCH', body: { status: 'Paid' } });
+  assert.equal(paid.json.customers.find((item) => item.id === customer.json.customer.id).outstandingBalance, 0);
+  const adjusted = await owner.send('/api/inventory/adjust', {
+    method: 'POST',
+    body: { productId, delta: 4, reason: 'Count correction' },
+  });
+  assert.equal(adjusted.status, 200);
+  assert.equal(adjusted.json.products.find((item) => item.id === productId).stock, 4);
+  const badMethod = await owner.send('/api/sales', {
+    method: 'POST',
+    body: { items: [{ productId, qty: 1 }], paymentMethod: 'Gift card' },
+  });
+  assert.equal(badMethod.status, 400);
+});
+
 test('postgres migration enables row level security for every tenant table', () => {
   const sqlite = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   const postgres = readFileSync(new URL('../supabase/migrations/20261208000000_init.sql', import.meta.url), 'utf8');
@@ -316,6 +371,7 @@ test('postgres migration enables row level security for every tenant table', () 
     'subscription_events',
     'products',
     'inventory',
+    'inventory_adjustments',
     'sales',
     'purchases',
     'customers',

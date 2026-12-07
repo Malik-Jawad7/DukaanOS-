@@ -244,6 +244,7 @@ export function AppProvider({ children }) {
     try {
       const data = await api(`/api/sales/${saleId}`, { method: 'PATCH', body: { status } });
       setSales((prev) => prev.map((sale) => (sale.id === saleId ? data.sale : sale)));
+      if (data.customers) setCustomers(data.customers);
       pushToast('Invoice updated', `${saleId} marked as ${status}.`);
       return data.sale;
     } catch (error) {
@@ -261,6 +262,17 @@ export function AppProvider({ children }) {
       return data.purchase;
     } catch (error) {
       return fail(error, 'Could not save the purchase');
+    }
+  };
+
+  const adjustStock = async ({ productId, delta, reason }) => {
+    try {
+      const data = await api('/api/inventory/adjust', { method: 'POST', body: { productId, delta, reason } });
+      setProducts(data.products);
+      pushToast('Stock adjusted', 'The on-hand quantity now matches the count.');
+      return data.products;
+    } catch (error) {
+      return fail(error, 'Could not adjust stock');
     }
   };
 
@@ -443,6 +455,7 @@ export function AppProvider({ children }) {
     updateSaleStatus,
     addPurchase,
     saveProduct,
+    adjustStock,
     addCustomer,
     recordPayment,
     updatePaymentStatus,

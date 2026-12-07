@@ -22,7 +22,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { MONTHLY_PAYMENT_ACTIVITY, PAYMENT_METHODS } from '../data/paymentMockData';
+import { PAYMENT_METHODS } from '../data/paymentMockData';
 import { GATEWAY_PROVIDERS } from '../services/paymentGateway';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -85,6 +85,22 @@ export default function PaymentsDashboardPage() {
     }).sort((a, b) => b.volume - a.volume);
   }, [payments]);
 
+  const monthlyActivity = useMemo(() => {
+    const buckets = new Map();
+    for (const payment of payments) {
+      if (payment.status !== 'Completed' || !payment.date) continue;
+      const label = new Date(`${payment.date}T00:00:00`).toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
+      if (!buckets.has(payment.date.slice(0, 7))) {
+        buckets.set(payment.date.slice(0, 7), { month: label, received: 0, sent: 0 });
+      }
+      const bucket = buckets.get(payment.date.slice(0, 7));
+      if (payment.direction === 'received') bucket.received += Number(payment.amountReceived || 0);
+      else bucket.sent += Number(payment.amountPaid || 0);
+    }
+    const rows = [...buckets.entries()].sort((a, b) => a[0].localeCompare(b[0])).map((entry) => entry[1]);
+    return rows.length ? rows : [{ month: 'No payments', received: 0, sent: 0 }];
+  }, [payments]);
+
   const recentTransactions = useMemo(() => payments.slice(0, 6), [payments]);
 
   return (
@@ -143,7 +159,7 @@ export default function PaymentsDashboardPage() {
           label="Completed Transactions"
           value={metrics.completedCount}
           trend={`${payments.length} total logged`}
-          trendLabel="Verified entries"
+          trendLabel="Completed status, not a receipt"
           icon={CheckCircle2}
           positive
           accent="emerald"
@@ -165,7 +181,7 @@ export default function PaymentsDashboardPage() {
           />
           <div className="h-[290px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={MONTHLY_PAYMENT_ACTIVITY} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+              <BarChart data={monthlyActivity} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis dataKey="month" tick={{ fill: '#64748B', fontSize: 12 }} axisLine={false} tickLine={false} />
                 <YAxis

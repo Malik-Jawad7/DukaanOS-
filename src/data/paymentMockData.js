@@ -1,12 +1,4 @@
-export const PAYMENT_METHODS = [
-  'Bank Transfer',
-  'Easypaisa',
-  'JazzCash',
-  'Raast',
-  'Cash',
-  'Debit / Credit Card',
-  'Other',
-];
+export { PAYMENT_METHODS } from '../../shared/paymentMethods.js';
 
 export const PAYMENT_STATUSES = ['Completed', 'Pending', 'Failed'];
 

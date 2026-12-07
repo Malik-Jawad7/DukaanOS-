@@ -44,7 +44,7 @@ export default function PaymentsReceivedPage() {
   const [referenceId, setReferenceId] = useState('');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [time, setTime] = useState(new Date().toTimeString().slice(0, 5));
-  const [status, setStatus] = useState('Completed');
+  const [status, setStatus] = useState('Pending');
   const [notes, setNotes] = useState('');
   const [receipt, setReceipt] = useState(null);
   const [formError, setFormError] = useState('');

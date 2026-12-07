@@ -11,6 +11,7 @@ dist-ssr/
 !.env.example
 *.local
 server/data/
+test-accounts.local.txt
 
 # Editor & OS files
 .DS_Store

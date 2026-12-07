@@ -19,8 +19,7 @@ import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
 import Modal from '../components/ui/Modal';
 import InvoicePreview from '../components/ui/InvoicePreview';
-
-const PAYMENT_METHODS = ['Cash', 'Card', 'Bank Transfer', 'Credit / Net-15'];
+import { SALE_PAYMENT_METHODS as PAYMENT_METHODS } from '../../shared/paymentMethods.js';
 
 export default function SalesPage() {
   const location = useLocation();
@@ -36,7 +35,7 @@ export default function SalesPage() {
 
   // Create Sale Form state
   const [selectedCustomerId, setSelectedCustomerId] = useState(customers[0]?.id || '');
-  const [paymentMethod, setPaymentMethod] = useState('Bank Transfer');
+  const [paymentMethod, setPaymentMethod] = useState('Cash');
   const [paymentStatus, setPaymentStatus] = useState('Paid');
   const [discount, setDiscount] = useState(0);
   const [lineItems, setLineItems] = useState([

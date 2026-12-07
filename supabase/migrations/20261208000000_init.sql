@@ -184,6 +184,15 @@ CREATE TABLE IF NOT EXISTS products (
   UNIQUE (organization_id, sku)
 );
 
+CREATE TABLE IF NOT EXISTS inventory_adjustments (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  delta DOUBLE PRECISION NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS inventory (
   id TEXT PRIMARY KEY,
   organization_id TEXT NOT NULL REFERENCES organizations(id),
@@ -358,7 +367,9 @@ ALTER TABLE billing_payments FORCE ROW LEVEL SECURITY;
 ALTER TABLE products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE products FORCE ROW LEVEL SECURITY;
 ALTER TABLE inventory ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventory_adjustments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventory FORCE ROW LEVEL SECURITY;
+ALTER TABLE inventory_adjustments FORCE ROW LEVEL SECURITY;
 ALTER TABLE customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE customers FORCE ROW LEVEL SECURITY;
 ALTER TABLE suppliers ENABLE ROW LEVEL SECURITY;
@@ -389,6 +400,7 @@ CREATE POLICY subscription_events_tenant ON subscription_events FOR SELECT USING
 CREATE POLICY billing_payments_tenant ON billing_payments FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY products_tenant ON products FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY inventory_tenant ON inventory FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY inventory_adjustments_tenant ON inventory_adjustments FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY customers_tenant ON customers FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY suppliers_tenant ON suppliers FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY sales_tenant ON sales FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));

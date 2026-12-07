@@ -32,6 +32,8 @@ import {
   resendVerification,
   resetPassword,
   saveContact,
+  adjustInventory,
+  expireOwnTestSubscription,
   saveProduct,
   selectPlan,
   setOrganizationSuspended,
@@ -244,6 +246,12 @@ async function route(req, res, db, rawBody) {
 
   params = match('POST', '/api/session/organization', req);
   if (params) return send(res, 200, switchOrganization(db, auth.user, auth.session, body.organizationId));
+
+  params = match('POST', '/api/inventory/adjust', req);
+  if (params) return send(res, 200, adjustInventory(db, auth.user, auth.session, body));
+
+  params = match('POST', '/api/dev/expire-subscription', req);
+  if (params) return send(res, 200, expireOwnTestSubscription(db, auth.user, auth.session));
 
   params = match('POST', '/api/products', req);
   if (params) return send(res, 201, saveProduct(db, auth.user, auth.session, body));

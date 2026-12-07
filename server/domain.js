@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { PAYMENT_METHODS, SALE_PAYMENT_METHODS } from '../shared/paymentMethods.js';
 import { withTransaction } from './db.js';
 import {
   HttpError,
@@ -984,11 +985,32 @@ export function switchOrganization(db, user, session, organizationId) {
   return workspaceBundle(db, user, session);
 }
 
-function nextDocId(db, table, orgId, prefix) {
+function nextDocId(db, table, _orgId, prefix) {
   const allowed = { sales: 'sales', purchases: 'purchases', expenses: 'expenses', payments: 'payments' };
   const safeTable = allowed[table];
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM ${safeTable} WHERE organization_id = ?`).get(orgId);
-  return `${prefix}-${new Date().getUTCFullYear()}-${1001 + Number(row.n || 0)}`;
+  if (!safeTable) throw new HttpError(500, 'Unknown document table.', 'SERVER_ERROR');
+  const year = new Date().getUTCFullYear();
+  let sequence = 1001 + Number(db.prepare(`SELECT COUNT(*) AS n FROM ${safeTable}`).get().n || 0);
+  let id = `${prefix}-${year}-${sequence}`;
+  while (db.prepare(`SELECT 1 AS ok FROM ${safeTable} WHERE id = ?`).get(id)) {
+    sequence += 1;
+    id = `${prefix}-${year}-${sequence}`;
+  }
+  return id;
+}
+
+function paymentMethodOr(value, allowed, fallback) {
+  const method = str(value, 40);
+  if (!method) return fallback;
+  if (!allowed.includes(method)) throw new HttpError(400, 'Choose a supported payment method.', 'VALIDATION');
+  return method;
+}
+
+function saleUnpaid(status, total) {
+  const amount = Number(total) || 0;
+  if (status === 'Paid') return 0;
+  if (status === 'Partial') return Math.round(amount * 0.5);
+  return amount;
 }
 
 function calcTotals(items, discountInput, taxRate) {
@@ -1109,10 +1131,16 @@ export function createSale(db, user, session, input) {
     for (const line of lines) {
       const product = db.prepare('SELECT * FROM products WHERE id = ? AND organization_id = ?').get(line.productId, orgId);
       if (!product) throw new HttpError(400, 'A product on this sale is not in your workspace.', 'NOT_FOUND');
+      const qty = Math.max(1, Number(line.qty) || 1);
+      const stock = db.prepare('SELECT stock FROM inventory WHERE product_id = ? AND organization_id = ?').get(product.id, orgId);
+      const onHand = Number(stock?.stock || 0);
+      if (onHand < qty) {
+        throw new HttpError(400, `${product.name} has ${onHand} in stock.`, 'INSUFFICIENT_STOCK');
+      }
       resolved.push({
         productId: product.id,
         name: product.name,
-        qty: Math.max(1, Number(line.qty) || 1),
+        qty,
         unitPrice: Number(product.selling_price || 0),
       });
     }
@@ -1141,7 +1169,7 @@ export function createSale(db, user, session, input) {
       JSON.stringify(resolved),
       totals.discount,
       Number(ctx.raw.org.tax_rate || 0),
-      str(input.paymentMethod, 40),
+      paymentMethodOr(input.paymentMethod, SALE_PAYMENT_METHODS, 'Cash'),
       status,
       totals.subtotal,
       totals.taxAmount,
@@ -1150,7 +1178,7 @@ export function createSale(db, user, session, input) {
     );
     for (const line of resolved) {
       db.prepare(
-        `UPDATE inventory SET stock = MAX(0, stock - ?), sold_units = sold_units + ?, updated_at = ?
+        `UPDATE inventory SET stock = stock - ?, sold_units = sold_units + ?, updated_at = ?
          WHERE product_id = ? AND organization_id = ?`
       ).run(line.qty, line.qty, nowIso(), line.productId, orgId);
     }
@@ -1175,9 +1203,22 @@ export function updateSaleStatus(db, user, session, saleId, status) {
   if (!['Paid', 'Partial', 'Pending'].includes(status)) {
     throw new HttpError(400, 'Unknown sale status.', 'VALIDATION');
   }
-  const result = db.prepare('UPDATE sales SET status = ? WHERE id = ? AND organization_id = ?').run(status, saleId, ctx.raw.org.id);
-  if (!result.changes) throw new HttpError(404, 'Sale not found.', 'NOT_FOUND');
-  return { sale: mapSale(db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, ctx.raw.org.id)) };
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId);
+    if (!sale) throw new HttpError(404, 'Sale not found.', 'NOT_FOUND');
+    const delta = saleUnpaid(status, sale.total) - saleUnpaid(sale.status, sale.total);
+    db.prepare('UPDATE sales SET status = ? WHERE id = ? AND organization_id = ?').run(status, saleId, orgId);
+    if (sale.customer_id && delta !== 0) {
+      db.prepare(
+        `UPDATE customers SET outstanding_balance = MAX(0, outstanding_balance + ?) WHERE id = ? AND organization_id = ?`
+      ).run(delta, sale.customer_id, orgId);
+    }
+    return {
+      sale: mapSale(db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId)),
+      customers: listCustomers(db, orgId),
+    };
+  });
 }
 
 export function createPurchase(db, user, session, input) {
@@ -1313,7 +1354,7 @@ export function createBusinessPayment(db, user, session, input) {
     amount,
     direction === 'received' && completed ? amount : 0,
     direction === 'sent' && completed ? amount : 0,
-    str(input.paymentMethod, 40),
+    paymentMethodOr(input.paymentMethod, PAYMENT_METHODS, 'Cash'),
     str(input.channelDetails, 160),
     str(input.referenceId, 80),
     /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : nowIso().slice(0, 10),
@@ -1322,6 +1363,7 @@ export function createBusinessPayment(db, user, session, input) {
     str(input.notes, 500),
     nowIso()
   );
+  // A receipt is evidence attached to the row. It does not change status or mark the payment verified.
   if (input.receipt && input.receipt.name) {
     db.prepare(
       `INSERT INTO payment_receipts (id, organization_id, payment_id, file_name, file_size, mime_type, uploaded_at)
@@ -1584,4 +1626,45 @@ export function adminUpdatePlan(db, user, planId, input) {
     `UPDATE subscription_plans SET price_cents = ?, features_json = ?, limits_json = ?, active = ? WHERE id = ?`
   ).run(Math.round(priceUsd * 100), JSON.stringify(features), JSON.stringify(limits), input.active === false ? 0 : 1, planId);
   return readPlan(db, planId);
+}
+
+export function adjustInventory(db, user, session, input) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'inventory');
+  const delta = Number(input.delta);
+  const reason = str(input.reason, 200);
+  if (!Number.isFinite(delta) || delta === 0) throw new HttpError(400, 'Enter a stock change other than zero.', 'VALIDATION');
+  if (!reason) throw new HttpError(400, 'Say why the stock changed.', 'VALIDATION');
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const product = db.prepare('SELECT id, name FROM products WHERE id = ? AND organization_id = ?').get(input.productId, orgId);
+    if (!product) throw new HttpError(404, 'Product not found.', 'NOT_FOUND');
+    const inventory = db.prepare('SELECT stock FROM inventory WHERE product_id = ? AND organization_id = ?').get(product.id, orgId);
+    const next = Number(inventory?.stock || 0) + delta;
+    if (next < 0) throw new HttpError(400, `${product.name} would go below zero.`, 'INSUFFICIENT_STOCK');
+    const ts = nowIso();
+    db.prepare('UPDATE inventory SET stock = ?, updated_at = ? WHERE product_id = ? AND organization_id = ?').run(next, ts, product.id, orgId);
+    db.prepare(
+      `INSERT INTO inventory_adjustments (id, organization_id, product_id, delta, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(randomUUID(), orgId, product.id, delta, reason, ts);
+    return { products: listProducts(db, orgId) };
+  });
+}
+
+export function expireOwnTestSubscription(db, user, session) {
+  if (process.env.NODE_ENV === 'production') throw new HttpError(404, 'Not found.', 'NOT_FOUND');
+  if (!String(user.email || '').endsWith('@dukaanos.test')) {
+    throw new HttpError(403, 'Only a development test account can expire its own subscription.', 'FORBIDDEN');
+  }
+  const ctx = orgContext(db, user, session);
+  const ts = nowIso();
+  const yesterday = addDays(ts, -1);
+  const result = db.prepare(
+    `UPDATE subscriptions
+     SET status = 'expired', trial_end = COALESCE(trial_end, ?), expires_at = ?, renewal_status = 'expired', updated_at = ?
+     WHERE organization_id = ?`
+  ).run(yesterday, yesterday, ts, ctx.raw.org.id);
+  if (!result.changes) throw new HttpError(404, 'Subscription not found.', 'NOT_FOUND');
+  recordEvent(db, ctx.raw.org.id, null, 'development_expired', { email: user.email });
+  return billingSummary(db, user, session);
 }
