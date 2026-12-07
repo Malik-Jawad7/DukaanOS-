@@ -1,0 +1,147 @@
+import React from 'react';
+import { NavLink } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  Receipt,
+  ShoppingBag,
+  Boxes,
+  Users,
+  Truck,
+  Wallet,
+  BarChart3,
+  Settings,
+  ChevronLeft,
+  ChevronRight,
+  Store,
+  X,
+} from 'lucide-react';
+
+export const NAV_ITEMS = [
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/sales', label: 'Sales', icon: Receipt },
+  { to: '/purchases', label: 'Purchases', icon: ShoppingBag },
+  { to: '/inventory', label: 'Inventory', icon: Boxes },
+  { to: '/customers', label: 'Customers', icon: Users },
+  { to: '/suppliers', label: 'Suppliers', icon: Truck },
+  { to: '/expenses', label: 'Expenses', icon: Wallet },
+  { to: '/reports', label: 'Reports', icon: BarChart3 },
+  { to: '/settings', label: 'Settings', icon: Settings },
+];
+
+export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
+  return (
+    <>
+      {/* Mobile backdrop */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+          onClick={onCloseMobile}
+        />
+      )}
+
+      <aside
+        className={`fixed lg:static inset-y-0 left-0 z-50 flex flex-col bg-[#0B1324] text-slate-300 border-r border-slate-800/80 transition-all duration-200 ease-out shrink-0 ${
+          collapsed ? 'lg:w-[74px]' : 'lg:w-64'
+        } w-64 ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
+      >
+        {/* Brand header */}
+        <div className="h-16 flex items-center justify-between px-4 border-b border-slate-800/80 shrink-0">
+          <NavLink
+            to="/"
+            onClick={onCloseMobile}
+            className="flex items-center gap-2.5 min-w-0"
+          >
+            <div className="h-9 w-9 rounded-lg bg-emerald-500 flex items-center justify-center text-slate-950 shrink-0 shadow-xs">
+              <Store className="h-5 w-5 stroke-[2.2]" />
+            </div>
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-base font-bold text-white tracking-tight">
+                    DukaanOS
+                  </span>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                    Pro
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 truncate">Commerce Suite</p>
+              </div>
+            )}
+          </NavLink>
+
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Navigation links */}
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+          {!collapsed && (
+            <p className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              Operations
+            </p>
+          )}
+          {NAV_ITEMS.slice(0, 4).map((item) => (
+            <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
+          ))}
+
+          {!collapsed ? (
+            <p className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              Accounts & Analytics
+            </p>
+          ) : (
+            <div className="my-3 border-t border-slate-800/80" />
+          )}
+          {NAV_ITEMS.slice(4).map((item) => (
+            <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
+          ))}
+        </nav>
+
+        {/* Collapse toggle footer */}
+        <div className="p-3 border-t border-slate-800/80 hidden lg:block">
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="w-full flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors cursor-pointer"
+          >
+            {collapsed ? (
+              <ChevronRight className="h-4 w-4" />
+            ) : (
+              <>
+                <ChevronLeft className="h-4 w-4" />
+                <span>Collapse Sidebar</span>
+              </>
+            )}
+          </button>
+        </div>
+      </aside>
+    </>
+  );
+}
+
+function SidebarLink({ item, collapsed, onClick }) {
+  const Icon = item.icon;
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      onClick={onClick}
+      title={collapsed ? item.label : undefined}
+      className={({ isActive }) =>
+        `group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+          isActive
+            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+            : 'text-slate-300 hover:text-white hover:bg-slate-800/70 border border-transparent'
+        } ${collapsed ? 'justify-center px-2' : ''}`
+      }
+    >
+      <Icon className="h-[18px] w-[18px] shrink-0" />
+      {!collapsed && <span className="truncate">{item.label}</span>}
+    </NavLink>
+  );
+}
