@@ -10,6 +10,7 @@ import {
   INITIAL_SALES,
   INITIAL_SUPPLIERS,
 } from '../data/mockData';
+import { INITIAL_PAYMENTS } from '../data/paymentMockData';
 
 const AppContext = createContext(null);
 
@@ -32,6 +33,7 @@ export function AppProvider({ children }) {
   const [sales, setSales] = useState(INITIAL_SALES);
   const [purchases, setPurchases] = useState(INITIAL_PURCHASES);
   const [expenses, setExpenses] = useState(INITIAL_EXPENSES);
+  const [payments, setPayments] = useState(INITIAL_PAYMENTS);
   const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
 
   const [userProfile, setUserProfile] = useState({
@@ -214,15 +216,99 @@ export function AppProvider({ children }) {
     return created;
   };
 
-  const recordCustomerPayment = (customerId, amount) => {
-    const numeric = Number(amount || 0);
-    if (numeric <= 0) return;
-    setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === customerId ? { ...c, outstandingBalance: Math.max(0, c.outstandingBalance - numeric) } : c
-      )
+  const applyBalanceAdjustment = (tx) => {
+    if (tx.status !== 'Completed' || !tx.partyId) return;
+    if (tx.direction === 'received' && tx.partyType === 'customer') {
+      setCustomers((prev) =>
+        prev.map((c) =>
+          c.id === tx.partyId
+            ? { ...c, outstandingBalance: Math.max(0, c.outstandingBalance - tx.transactionAmount) }
+            : c
+        )
+      );
+    }
+    if (tx.direction === 'sent' && tx.partyType === 'supplier') {
+      setSuppliers((prev) =>
+        prev.map((s) =>
+          s.id === tx.partyId
+            ? { ...s, outstandingPayable: Math.max(0, s.outstandingPayable - tx.transactionAmount) }
+            : s
+        )
+      );
+    }
+  };
+
+  const recordPayment = (payload) => {
+    const amount = Number(payload.transactionAmount || 0);
+    if (amount <= 0) return null;
+    const isReceived = payload.direction === 'received';
+    const isCompleted = payload.status === 'Completed';
+    const prefix = isReceived ? 'TXN-RCV' : 'TXN-SNT';
+    const seq = 109 + payments.length;
+    const tx = {
+      ...payload,
+      id: `${prefix}-2026-${seq}`,
+      transactionAmount: amount,
+      amountReceived: isReceived && isCompleted ? amount : 0,
+      amountPaid: !isReceived && isCompleted ? amount : 0,
+      date: payload.date || new Date().toISOString().slice(0, 10),
+      time: payload.time || new Date().toTimeString().slice(0, 5),
+    };
+
+    setPayments((prev) => [tx, ...prev]);
+    applyBalanceAdjustment(tx);
+
+    pushToast(
+      isReceived ? 'Payment Received Logged' : 'Outgoing Payment Logged',
+      `${tx.id} (${formatMoney(amount)}) recorded as ${tx.status}.`
     );
-    pushToast('Payment Recorded', `Received ${formatMoney(numeric)} against customer balance.`);
+    return tx;
+  };
+
+  const updatePaymentStatus = (paymentId, nextStatus) => {
+    const target = payments.find((p) => p.id === paymentId);
+    if (!target || target.status === nextStatus) return;
+
+    const wasCompleted = target.status === 'Completed';
+    const becomesCompleted = nextStatus === 'Completed';
+
+    const updated = {
+      ...target,
+      status: nextStatus,
+      amountReceived:
+        target.direction === 'received' && becomesCompleted ? target.transactionAmount : 0,
+      amountPaid:
+        target.direction === 'sent' && becomesCompleted ? target.transactionAmount : 0,
+    };
+
+    setPayments((prev) => prev.map((p) => (p.id === paymentId ? updated : p)));
+    if (!wasCompleted && becomesCompleted) {
+      applyBalanceAdjustment(updated);
+    }
+    pushToast('Payment Status Updated', `${paymentId} marked as ${nextStatus}.`);
+  };
+
+  const recordCustomerPayment = (customerId, amount, options = {}) => {
+    const numeric = Number(amount || 0);
+    if (numeric <= 0) return null;
+    const customer = customers.find((c) => c.id === customerId);
+    return recordPayment({
+      direction: 'received',
+      partyType: 'customer',
+      partyId: customerId,
+      partyName: customer?.name || options.partyName || 'Customer',
+      partyContact: customer?.phone || options.partyContact || '',
+      linkedDocId: options.linkedDocId || '',
+      transactionAmount: numeric,
+      paymentMethod: options.paymentMethod || 'Bank Transfer',
+      channelDetails: options.channelDetails || 'Direct Account Settlement',
+      referenceId: options.referenceId || `REF-${Date.now().toString().slice(-6)}`,
+      date: options.date,
+      time: options.time,
+      status: options.status || 'Completed',
+      notes: options.notes || 'Recorded from customer account profile.',
+      receipt: options.receipt || null,
+    });
   };
 
   const addSupplier = (supplierData) => {
@@ -239,15 +325,27 @@ export function AppProvider({ children }) {
     return created;
   };
 
-  const settleSupplierPayable = (supplierId, amount) => {
+  const settleSupplierPayable = (supplierId, amount, options = {}) => {
     const numeric = Number(amount || 0);
-    if (numeric <= 0) return;
-    setSuppliers((prev) =>
-      prev.map((s) =>
-        s.id === supplierId ? { ...s, outstandingPayable: Math.max(0, s.outstandingPayable - numeric) } : s
-      )
-    );
-    pushToast('Supplier Payment Recorded', `Paid ${formatMoney(numeric)} to supplier.`);
+    if (numeric <= 0) return null;
+    const supplier = suppliers.find((s) => s.id === supplierId);
+    return recordPayment({
+      direction: 'sent',
+      partyType: 'supplier',
+      partyId: supplierId,
+      partyName: supplier?.name || options.partyName || 'Supplier',
+      partyContact: supplier?.phone || options.partyContact || '',
+      linkedDocId: options.linkedDocId || '',
+      transactionAmount: numeric,
+      paymentMethod: options.paymentMethod || 'Bank Transfer',
+      channelDetails: options.channelDetails || 'Supplier Settlement Transfer',
+      referenceId: options.referenceId || `PAY-${Date.now().toString().slice(-6)}`,
+      date: options.date,
+      time: options.time,
+      status: options.status || 'Completed',
+      notes: options.notes || 'Recorded from supplier account profile.',
+      receipt: options.receipt || null,
+    });
   };
 
   const addExpense = (expenseData) => {
@@ -285,6 +383,7 @@ export function AppProvider({ children }) {
     sales,
     purchases,
     expenses,
+    payments,
     notifications,
     markAllNotificationsRead,
     userProfile,
@@ -299,6 +398,8 @@ export function AppProvider({ children }) {
     addPurchase,
     saveProduct,
     addCustomer,
+    recordPayment,
+    updatePaymentStatus,
     recordCustomerPayment,
     addSupplier,
     settleSupplierPayable,

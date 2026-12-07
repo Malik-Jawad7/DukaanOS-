@@ -35,15 +35,19 @@ export default function ReportsPage() {
 
   const chartSeries = useMemo(() => {
     const base = SALES_PURCHASES_SERIES[dateRange] || SALES_PURCHASES_SERIES['90D'];
-    return base.map((row) => ({
-      ...row,
-      netProfit: row.sales - row.purchases - row.expenses,
-    }));
+    return base.map((row) => {
+      const cogs = Math.round(row.sales * 0.78);
+      return {
+        ...row,
+        cogs,
+        netProfit: row.sales - cogs - row.expenses,
+      };
+    });
   }, [dateRange]);
 
   const pnlTotals = useMemo(() => {
     const revenue = chartSeries.reduce((s, r) => s + r.sales, 0);
-    const cogs = chartSeries.reduce((s, r) => s + r.purchases, 0);
+    const cogs = chartSeries.reduce((s, r) => s + r.cogs, 0);
     const opex = chartSeries.reduce((s, r) => s + r.expenses, 0);
     const gross = revenue - cogs;
     const net = gross - opex;
@@ -136,7 +140,7 @@ export default function ReportsPage() {
                     />
                     <Legend wrapperStyle={{ fontSize: '12px' }} />
                     <Bar dataKey="sales" name="Revenue" fill="#10B981" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="purchases" name="COGS" fill="#1E293B" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="cogs" name="Est. COGS" fill="#1E293B" radius={[4, 4, 0, 0]} />
                     <Bar dataKey="netProfit" name="Net Profit" fill="#38BDF8" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
@@ -153,7 +157,7 @@ export default function ReportsPage() {
                   </span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-slate-100">
-                  <span className="text-slate-600">Cost of Goods Sold (Purchases)</span>
+                  <span className="text-slate-600">Estimated Cost of Goods Sold (78%)</span>
                   <span className="font-medium text-rose-600 tabular-nums">
                     -{formatMoney(pnlTotals.cogs)}
                   </span>

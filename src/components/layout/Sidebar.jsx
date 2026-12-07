@@ -14,18 +14,26 @@ import {
   ChevronRight,
   Store,
   X,
+  CreditCard,
+  ArrowDownLeft,
+  ArrowUpRight,
+  History,
 } from 'lucide-react';
 
 export const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/sales', label: 'Sales', icon: Receipt },
-  { to: '/purchases', label: 'Purchases', icon: ShoppingBag },
-  { to: '/inventory', label: 'Inventory', icon: Boxes },
-  { to: '/customers', label: 'Customers', icon: Users },
-  { to: '/suppliers', label: 'Suppliers', icon: Truck },
-  { to: '/expenses', label: 'Expenses', icon: Wallet },
-  { to: '/reports', label: 'Reports', icon: BarChart3 },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true, group: 'ops' },
+  { to: '/sales', label: 'Sales', icon: Receipt, group: 'ops' },
+  { to: '/purchases', label: 'Purchases', icon: ShoppingBag, group: 'ops' },
+  { to: '/inventory', label: 'Inventory', icon: Boxes, group: 'ops' },
+  { to: '/payments', label: 'Payments', icon: CreditCard, end: true, group: 'payments' },
+  { to: '/payments/received', label: 'Payments Received', icon: ArrowDownLeft, group: 'payments' },
+  { to: '/payments/sent', label: 'Payments Sent', icon: ArrowUpRight, group: 'payments' },
+  { to: '/payments/history', label: 'Transactions', icon: History, group: 'payments' },
+  { to: '/customers', label: 'Customers', icon: Users, group: 'accounts' },
+  { to: '/suppliers', label: 'Suppliers', icon: Truck, group: 'accounts' },
+  { to: '/expenses', label: 'Expenses', icon: Wallet, group: 'accounts' },
+  { to: '/reports', label: 'Reports', icon: BarChart3, group: 'accounts' },
+  { to: '/settings', label: 'Settings', icon: Settings, group: 'accounts' },
 ];
 
 export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
@@ -86,7 +94,18 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
               Operations
             </p>
           )}
-          {NAV_ITEMS.slice(0, 4).map((item) => (
+          {NAV_ITEMS.filter((i) => i.group === 'ops').map((item) => (
+            <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
+          ))}
+
+          {!collapsed ? (
+            <p className="px-3 pt-4 pb-2 text-[10px] font-semibold uppercase tracking-widest text-slate-500">
+              Payments & Ledger
+            </p>
+          ) : (
+            <div className="my-3 border-t border-slate-800/80" />
+          )}
+          {NAV_ITEMS.filter((i) => i.group === 'payments').map((item) => (
             <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
           ))}
 
@@ -97,7 +116,7 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
           ) : (
             <div className="my-3 border-t border-slate-800/80" />
           )}
-          {NAV_ITEMS.slice(4).map((item) => (
+          {NAV_ITEMS.filter((i) => i.group === 'accounts').map((item) => (
             <SidebarLink key={item.to} item={item} collapsed={collapsed} onClick={onCloseMobile} />
           ))}
         </nav>

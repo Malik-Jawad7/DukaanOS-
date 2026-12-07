@@ -13,6 +13,10 @@ import SupplierDetailPage from './pages/SupplierDetailPage';
 import ExpensesPage from './pages/ExpensesPage';
 import ReportsPage from './pages/ReportsPage';
 import SettingsPage from './pages/SettingsPage';
+import PaymentsDashboardPage from './pages/PaymentsDashboardPage';
+import PaymentsReceivedPage from './pages/PaymentsReceivedPage';
+import PaymentsSentPage from './pages/PaymentsSentPage';
+import TransactionHistoryPage from './pages/TransactionHistoryPage';
 
 export default function App() {
   return (
@@ -28,6 +32,10 @@ export default function App() {
             <Route path="/customers/:id" element={<CustomerDetailPage />} />
             <Route path="/suppliers" element={<SuppliersPage />} />
             <Route path="/suppliers/:id" element={<SupplierDetailPage />} />
+            <Route path="/payments" element={<PaymentsDashboardPage />} />
+            <Route path="/payments/received" element={<PaymentsReceivedPage />} />
+            <Route path="/payments/sent" element={<PaymentsSentPage />} />
+            <Route path="/payments/history" element={<TransactionHistoryPage />} />
             <Route path="/expenses" element={<ExpensesPage />} />
             <Route path="/reports" element={<ReportsPage />} />
             <Route path="/settings" element={<SettingsPage />} />

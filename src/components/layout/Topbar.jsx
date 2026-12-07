@@ -14,6 +14,7 @@ import {
   Users,
   Receipt,
   Truck,
+  CreditCard,
 } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../../context/AppContext';
 
@@ -30,6 +31,7 @@ export default function Topbar({ onOpenMobileNav }) {
     customers,
     suppliers,
     sales,
+    payments,
     formatMoney,
     pushToast,
   } = useApp();
@@ -110,8 +112,25 @@ export default function Topbar({ onOpenMobileNav }) {
         route: '/sales',
       }));
 
-    return [...matchedProducts, ...matchedCustomers, ...matchedSuppliers, ...matchedSales];
-  }, [searchQuery, products, customers, suppliers, sales, formatMoney]);
+    const matchedPayments = payments
+      .filter(
+        (p) =>
+          p.id.toLowerCase().includes(q) ||
+          p.partyName.toLowerCase().includes(q) ||
+          (p.referenceId || '').toLowerCase().includes(q)
+      )
+      .slice(0, 3)
+      .map((p) => ({
+        id: p.id,
+        type: 'Payment',
+        title: `${p.id} · ${p.partyName}`,
+        meta: `${p.paymentMethod} · ${p.status} · ${formatMoney(p.transactionAmount)}`,
+        icon: CreditCard,
+        route: '/payments/history',
+      }));
+
+    return [...matchedProducts, ...matchedCustomers, ...matchedSuppliers, ...matchedSales, ...matchedPayments];
+  }, [searchQuery, products, customers, suppliers, sales, payments, formatMoney]);
 
   return (
     <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">

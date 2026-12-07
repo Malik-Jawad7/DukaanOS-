@@ -34,7 +34,7 @@ import Button from '../components/ui/Button';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { activeBusiness, products, sales, purchases, expenses, formatMoney } = useApp();
+  const { activeBusiness, products, sales, purchases, expenses, payments, formatMoney } = useApp();
   const [dateRange, setDateRange] = useState('30D');
   const [customRange, setCustomRange] = useState({ from: '2026-11-01', to: '2026-12-07' });
 
@@ -56,10 +56,23 @@ export default function DashboardPage() {
       .slice(0, Math.max(0, expenses.length - 7))
       .reduce((s, r) => s + r.amount, 0);
 
+    // Completed payment inflows/outflows (distinct from invoiced sales revenue)
+    const settledInflowDelta = payments
+      .slice(0, Math.max(0, payments.length - 12))
+      .filter((p) => p.direction === 'received' && p.status === 'Completed')
+      .reduce((s, p) => s + p.amountReceived, 0);
+    const settledOutflowDelta = payments
+      .slice(0, Math.max(0, payments.length - 12))
+      .filter((p) => p.direction === 'sent' && p.status === 'Completed')
+      .reduce((s, p) => s + p.amountPaid, 0);
+
     const totalSales = chartSales + liveSalesDelta;
     const totalPurchases = chartPurchases + livePurchasesDelta;
     const totalExpenses = chartExpenses + liveExpensesDelta;
-    const grossProfit = totalSales - totalPurchases;
+    // Estimate Cost of Goods Sold from catalog margin (~78% COGS) rather than raw inventory restock purchases
+    const avgCogsRatio = 0.78;
+    const estimatedCogs = Math.round(totalSales * avgCogsRatio);
+    const grossProfit = totalSales - estimatedCogs;
     const netProfit = grossProfit - totalExpenses;
 
     return {
@@ -68,9 +81,9 @@ export default function DashboardPage() {
       grossProfit,
       netProfit,
       totalExpenses,
-      cashBalance: activeBusiness.cashBalance + liveSalesDelta - liveExpensesDelta,
+      cashBalance: activeBusiness.cashBalance + settledInflowDelta - settledOutflowDelta - liveExpensesDelta,
     };
-  }, [chartData, sales, purchases, expenses, activeBusiness]);
+  }, [chartData, sales, purchases, expenses, payments, activeBusiness]);
 
   const topProducts = useMemo(() => {
     return [...products]
