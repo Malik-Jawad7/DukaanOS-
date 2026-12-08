@@ -52,6 +52,7 @@ const COOKIE = 'dukaanos_session';
 function send(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
+    ...(res.dukaanosCors || {}),
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -72,12 +73,22 @@ function readCookie(req, name) {
   return '';
 }
 
-function setSessionCookie(res, token) {
+function setSessionCookie(res, token, req) {
   const maxAge = token ? 14 * 24 * 3600 : 0;
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  // A browser on the Vercel site calling an API on another host will not store a Lax cookie.
+  // SameSite=None requires Secure, so it is used only for an https cross-site origin.
+  let crossSite = false;
+  try {
+    const originHost = new URL(req?.headers?.origin || '').host;
+    const host = req?.headers?.host || '';
+    crossSite = Boolean(originHost) && originHost !== host && String(req.headers.origin).startsWith('https:');
+  } catch {
+    crossSite = false;
+  }
+  const sameSite = crossSite ? '; Secure; SameSite=None' : `; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE}=${encodeURIComponent(token || '')}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`
+    `${COOKIE}=${encodeURIComponent(token || '')}; HttpOnly; Path=/; Max-Age=${maxAge}${sameSite}`
   );
 }
 
@@ -125,6 +136,18 @@ function originAllowed(req) {
   return allowed.has(origin);
 }
 
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !originAllowed(req)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Credentials': 'true',
+    Vary: 'Origin',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Dukaanos-Signature',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+  };
+}
+
 function requireUser(db, token) {
   const auth = readAuth(db, token);
   if (!auth) throw new HttpError(401, 'Sign in required.', 'UNAUTHENTICATED');
@@ -154,7 +177,14 @@ async function route(req, res, db, rawBody) {
   const loose = process.env.NODE_ENV === 'test' ? 100 : 8;
 
   let params = match('GET', '/api/health', req);
-  if (params) return send(res, 200, { ok: true, payments: describePayments() });
+  if (params) {
+    return send(res, 200, {
+      ok: true,
+      service: 'dukaanos-api',
+      persistence: 'sqlite',
+      payments: describePayments(),
+    });
+  }
 
   params = match('GET', '/api/plans', req);
   if (params) return send(res, 200, { plans: listPublicPlans(db), payments: describePayments() });
@@ -187,14 +217,14 @@ async function route(req, res, db, rawBody) {
       throw new HttpError(429, 'Too many sign-in attempts. Try again later.', 'RATE_LIMIT');
     }
     const result = await loginUser(db, body.email, body.password);
-    setSessionCookie(res, result.token);
+    setSessionCookie(res, result.token, req);
     return send(res, 200, result.view);
   }
 
   params = match('POST', '/api/auth/logout', req);
   if (params) {
     logoutUser(db, token);
-    setSessionCookie(res, '');
+    setSessionCookie(res, '', req);
     return send(res, 200, { ok: true });
   }
 
@@ -331,13 +361,18 @@ export function createServer(db) {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       req.pathname = url.pathname.replace(/\/$/, '') || '/';
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
+      const webhook = req.pathname === '/api/billing/webhook';
+      if (!webhook && req.headers.origin && !originAllowed(req)) {
+        send(res, 403, { error: 'This origin is not allowed.', code: 'BAD_ORIGIN' });
         return;
       }
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !originAllowed(req)) {
-        send(res, 403, { error: 'This origin is not allowed.', code: 'BAD_ORIGIN' });
+      res.dukaanosCors = webhook ? {} : corsHeaders(req);
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          ...res.dukaanosCors,
+          'Access-Control-Max-Age': '600',
+        });
+        res.end();
         return;
       }
       const rawBody = ['GET', 'HEAD'].includes(req.method) ? '' : await readBody(req);
@@ -374,8 +409,9 @@ export function startServer({ dbPath, port = 8787, host = '127.0.0.1' } = {}) {
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (invokedDirectly) {
   const port = Number(process.env.PORT || 8787);
-  startServer({ port }).then((server) => {
+  const host = process.env.HOST || '127.0.0.1';
+  startServer({ port, host }).then((server) => {
     const address = server.address();
-    console.log(`DukaanOS API listening on http://127.0.0.1:${address.port}`);
+    console.log(`DukaanOS API listening on http://${host}:${address.port}`);
   });
 }

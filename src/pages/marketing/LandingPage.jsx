@@ -124,8 +124,9 @@ export default function LandingPage() {
           </div>
           <div className="mt-8 grid gap-4 md:grid-cols-4">
             {plans.map((plan) => (
-              <article key={plan.id} className={`rounded-2xl p-5 ${plan.popular ? 'bg-white text-slate-950' : 'bg-white/5'}`}>
-                <p className="text-sm text-emerald-700">{plan.audience}</p>
+              <article key={plan.id} className="rounded-2xl bg-white/5 p-5 ring-1 ring-white/10">
+                {plan.popular && <p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Recommended</p>}
+                <p className="text-sm text-slate-300">{plan.audience}</p>
                 <h3 className="mt-2 font-display text-xl font-bold">{plan.name}</h3>
                 <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
               </article>

@@ -5,9 +5,11 @@ import {
   Eye,
   FileCheck2,
   FileSpreadsheet,
+  Printer,
   Search,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { documentHtml, printDocument } from '../lib/printDocument';
 import { PAYMENT_METHODS, PAYMENT_STATUSES } from '../data/paymentMockData';
 import PageHeader from '../components/ui/PageHeader';
 import DateRangeFilter from '../components/ui/DateRangeFilter';
@@ -41,7 +43,7 @@ function getCutoffDate(range) {
 }
 
 export default function TransactionHistoryPage() {
-  const { payments, formatMoney, pushToast } = useApp();
+  const { payments, formatMoney, pushToast, activeBusiness } = useApp();
 
   const [tab, setTab] = useState('all');
   const [search, setSearch] = useState('');
@@ -249,6 +251,36 @@ export default function TransactionHistoryPage() {
             <Button variant="secondary" onClick={handleExportCSV}>
               <FileSpreadsheet className="h-4 w-4" />
               Export CSV
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => printDocument({
+                title: 'Transaction history',
+                html: documentHtml({
+                  business: activeBusiness,
+                  title: 'Transaction history',
+                  columns: [
+                    { label: 'Reference' },
+                    { label: 'Date' },
+                    { label: 'Party' },
+                    { label: 'Method' },
+                    { label: 'Status' },
+                    { label: 'Amount', right: true },
+                  ],
+                  rows: filtered.map((row) => [
+                    row.id,
+                    row.date,
+                    row.partyName,
+                    row.paymentMethod,
+                    row.status,
+                    formatMoney(row.transactionAmount),
+                  ]),
+                  note: 'Printed from the payments currently shown. A reference is not a verified bank payment.',
+                }),
+              })}
+            >
+              <Printer className="h-4 w-4" />
+              Print
             </Button>
           </>
         }

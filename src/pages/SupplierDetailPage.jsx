@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Mail, MapPin, Phone, Plus, Wallet, Eye } from 'lucide-react';
+import { ArrowLeft, Mail, MapPin, Phone, Plus, Printer, Wallet, Eye } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { documentHtml, printDocument } from '../lib/printDocument';
 import { PAYMENT_METHODS, PAYMENT_STATUSES } from '../data/paymentMockData';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -16,7 +17,7 @@ import TransactionDetailModal from '../components/payments/TransactionDetailModa
 export default function SupplierDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { suppliers, purchases, payments, formatMoney, settleSupplierPayable } = useApp();
+  const { suppliers, purchases, payments, formatMoney, settleSupplierPayable, activeBusiness } = useApp();
 
   const supplier = suppliers.find((s) => s.id === id);
   const [settleOpen, setSettleOpen] = useState(false);
@@ -174,6 +175,32 @@ export default function SupplierDetailPage() {
         subtitle={`${supplier.category} · Contact: ${supplier.contactPerson}`}
         actions={
           <>
+            <Button
+              variant="secondary"
+              onClick={() => printDocument({
+                title: `Ledger ${supplier.name}`,
+                html: documentHtml({
+                  business: activeBusiness,
+                  title: `Supplier ledger · ${supplier.name}`,
+                  meta: [
+                    ['Contact', supplier.contactPerson],
+                    ['Phone', supplier.phone],
+                    ['Payable', formatMoney(supplier.outstandingPayable)],
+                  ],
+                  columns: [
+                    { label: 'Purchase' },
+                    { label: 'Date' },
+                    { label: 'Status' },
+                    { label: 'Total', right: true },
+                  ],
+                  rows: supplierOrders.map((row) => [row.id, row.date, row.paymentStatus, formatMoney(row.totalCost)]),
+                  note: 'Payments are listed separately in this supplier record. Payable is the balance saved for this supplier.',
+                }),
+              })}
+            >
+              <Printer className="h-4 w-4" />
+              Print ledger
+            </Button>
             <Button
               variant="secondary"
               onClick={() => {

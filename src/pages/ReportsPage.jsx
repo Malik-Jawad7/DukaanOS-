@@ -9,8 +9,9 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { Download, FileSpreadsheet, TrendingUp, ShoppingBag, Boxes, Wallet } from 'lucide-react';
+import { FileSpreadsheet, Printer, TrendingUp, ShoppingBag, Boxes, Wallet } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../context/AppContext';
+import { documentHtml, printDocument } from '../lib/printDocument';
 import { buildActivitySeries } from '../lib/series';
 import PageHeader from '../components/ui/PageHeader';
 import DateRangeFilter from '../components/ui/DateRangeFilter';
@@ -28,7 +29,7 @@ const REPORT_TABS = [
 ];
 
 export default function ReportsPage() {
-  const { sales, purchases, products, expenses, formatMoney, pushToast, entitlements } = useApp();
+  const { sales, purchases, products, expenses, formatMoney, pushToast, entitlements, activeBusiness } = useApp();
   const [activeTab, setActiveTab] = useState('pnl');
   const [dateRange, setDateRange] = useState('90D');
   const [customRange, setCustomRange] = useState({ from: '2026-10-01', to: '2026-12-07' });
@@ -68,6 +69,47 @@ export default function ReportsPage() {
     pushToast('CSV downloaded', 'The file contains this workspace only.');
   };
 
+  const printReport = () => {
+    const tab = REPORT_TABS.find((item) => item.id === activeTab);
+    if (activeTab === 'pnl') {
+      printDocument({
+        title: 'Profit and loss',
+        html: documentHtml({
+          business: activeBusiness,
+          title: `Profit and loss · ${dateRange}`,
+          totals: [
+            ['Revenue', formatMoney(pnlTotals.revenue)],
+            ['Estimated cost of goods', formatMoney(pnlTotals.cogs)],
+            ['Expenses', formatMoney(pnlTotals.opex)],
+            ['Net', formatMoney(pnlTotals.net)],
+          ],
+          note: 'Printed from the figures currently shown for this workspace.',
+        }),
+      });
+      return;
+    }
+    const columns = activeTab === 'inventory'
+      ? [{ label: 'Product' }, { label: 'SKU' }, { label: 'Stock', right: true }]
+      : [{ label: 'Document' }, { label: 'Date' }, { label: 'Party' }, { label: 'Status' }, { label: 'Amount', right: true }];
+    const rows = activeTab === 'purchases'
+      ? purchases.map((row) => [row.id, row.date, row.supplierName, row.paymentStatus, formatMoney(row.totalCost)])
+      : activeTab === 'inventory'
+        ? products.map((row) => [row.name, row.sku, row.stock])
+        : activeTab === 'expenses'
+          ? expenses.map((row) => [row.id, row.date, row.title, row.category, formatMoney(row.amount)])
+          : sales.map((row) => [row.id, row.date, row.customerName, row.status, formatMoney(calcSaleTotals(row).total)]);
+    printDocument({
+      title: tab?.label || 'Report',
+      html: documentHtml({
+        business: activeBusiness,
+        title: tab?.label || 'Report',
+        columns,
+        rows,
+        note: 'Printed from saved records in this workspace. Use the browser print dialog to save a PDF.',
+      }),
+    });
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -85,9 +127,9 @@ export default function ReportsPage() {
               <FileSpreadsheet className="h-4 w-4" />
               Export CSV
             </Button>
-            <Button onClick={() => pushToast('PDF export is not available', 'Use CSV. A PDF file is not generated.', 'error')}>
-              <Download className="h-4 w-4" />
-              Export PDF
+            <Button variant="secondary" onClick={printReport}>
+              <Printer className="h-4 w-4" />
+              Print / Save PDF
             </Button>
           </>
         }

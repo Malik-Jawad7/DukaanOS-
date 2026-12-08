@@ -202,7 +202,7 @@ export function PricingPage() {
         <>
           <div className="mt-8 grid gap-4 lg:grid-cols-4">
             {visiblePlans.map((plan) => (
-              <article key={plan.id} className={`flex h-full flex-col rounded-2xl border p-5 transition hover:-translate-y-0.5 ${plan.popular ? 'border-emerald-600 bg-white shadow-sm' : 'border-slate-200 bg-white'}`}>
+              <article key={plan.id} className="flex h-full flex-col rounded-2xl border border-slate-200 bg-white p-5 transition hover:-translate-y-0.5">
                 {plan.popular && <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Recommended</p>}
                 <h2 className="mt-1 font-display text-2xl font-bold">{plan.name}</h2>
                 <p className="mt-1 text-xs text-slate-500">{plan.audience}</p>

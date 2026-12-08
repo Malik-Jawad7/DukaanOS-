@@ -134,7 +134,7 @@ export default function Topbar({ onOpenMobileNav }) {
   }, [searchQuery, products, customers, suppliers, sales, payments, formatMoney]);
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
+    <header className="print:hidden h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
       {/* Left: Mobile toggle + Global Search */}
       <div className="flex items-center gap-3 flex-1 max-w-xl">
         <button

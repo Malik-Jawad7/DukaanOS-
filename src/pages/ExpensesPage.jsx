@@ -9,8 +9,9 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { Plus, Search, Wallet, Receipt, TrendingDown } from 'lucide-react';
+import { Plus, Printer, Search, Wallet, Receipt, TrendingDown } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { documentHtml, printDocument } from '../lib/printDocument';
 import { EXPENSE_CATEGORIES } from '../data/mockData';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -22,7 +23,7 @@ import Modal from '../components/ui/Modal';
 
 export default function ExpensesPage() {
   const location = useLocation();
-  const { expenses, addExpense, formatMoney } = useApp();
+  const { expenses, addExpense, formatMoney, activeBusiness } = useApp();
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -130,6 +131,36 @@ export default function ExpensesPage() {
       key: 'status',
       header: 'Status',
       render: (row) => <Badge dot>{row.status}</Badge>,
+    },
+    {
+      key: 'print',
+      header: '',
+      align: 'right',
+      render: (row) => (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => printDocument({
+            title: `Expense ${row.id}`,
+            html: documentHtml({
+              business: activeBusiness,
+              title: `Expense voucher ${row.id}`,
+              meta: [
+                ['Date', row.date],
+                ['Category', row.category],
+                ['Vendor', row.vendor],
+                ['Payment method', row.paymentMethod],
+                ['Status', row.status],
+              ],
+              totals: [['Amount', formatMoney(row.amount)]],
+              note: row.title,
+            }),
+          })}
+        >
+          <Printer className="h-3.5 w-3.5" />
+          Print
+        </Button>
+      ),
     },
   ];
 

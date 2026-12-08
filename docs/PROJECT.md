@@ -46,7 +46,7 @@ npm run build
 
 ## Env vars
 
-See `.env.example`. Names: `NODE_ENV`, `HOST`, `PORT`, `APP_ORIGIN`, `SESSION_SECRET`, `PAYMENTS_MODE`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_PROVIDER`, `PLATFORM_ADMIN_EMAILS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `DUKAANOS_DB_PATH`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
+See `.env.example`. Names: `NODE_ENV`, `HOST`, `PORT`, `APP_ORIGIN`, `APP_ORIGINS`, `VITE_API_BASE`, `SESSION_SECRET`, `PAYMENTS_MODE`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_PROVIDER`, `PLATFORM_ADMIN_EMAILS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `DUKAANOS_DB_PATH`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
 
 SMTP names are reserved. The server does not send mail yet. Development shows the verification link. Production does not.
 
@@ -59,6 +59,8 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 ## Current WIP + next steps
 
 - Local API and RLS migration are in place. Supabase Auth is not connected.
+- Print uses the browser dialog on saved invoices, purchases, payments, expenses, ledgers, and reports. Sales returns, purchase returns, and a stock-movement screen are not built.
+- The public Vercel site is still website-only until the Node API is deployed and `VITE_API_BASE` is set.
 - Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
 - Mail delivery is not connected.
 - Shop payments can be Cash, bank transfer, card, Easypaisa, JazzCash, or Raast. A receipt does not verify a payment.
@@ -68,4 +70,9 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 
 - 2026-12-08: Node API plus SQLite is the running backend because no Supabase project credentials were configured. Postgres RLS is the migration to apply before any direct client access.
 - 2026-12-08: Development plan accounts are seeded locally and kept out of git. Production checkout still requires server-side payment confirmation.
-- 2026-12-08: The Vercel site was a static frontend, so `/api/plans` returned 404 and the pricing page showed "Request failed." `api/[...path].js` serves the published catalogue for that route and a JSON 503 for every other API route. Workspace actions still need the Node API.
+- 2026-12-08: The Vercel site was a static frontend, so `/api/plans` returned 404 and the pricing page showed "Request failed." `api/gateway.js` serves the published catalogue for `/api/plans` and a JSON 503 for every other API route. Nested paths such as `/api/auth/register` are rewritten to that function. Workspace actions still need the Node API.
+- 2026-12-09: Production signup stays unavailable until the Node API is hosted with a disk. SQLite cannot persist on Vercel. The browser site must set `VITE_API_BASE` to that API origin. The API allows that origin through `APP_ORIGINS` and sets `SameSite=None; Secure` only for an https cross-site request.
+
+## Production API
+
+The website at `https://dukaanos-six.vercel.app` does not run accounts, sales, or payments. Deploy `node server/index.js` on a host with a persistent disk. Set `HOST=0.0.0.0`, `NODE_ENV=production`, `SESSION_SECRET`, `APP_ORIGIN=https://dukaanos-six.vercel.app`, `APP_ORIGINS=https://dukaanos-six.vercel.app`, and `PAYMENTS_MODE`. Then set Vercel `VITE_API_BASE` to the API origin and redeploy the frontend. `GET /api/health` on the Node process returns `service: dukaanos-api`. The Vercel stub returns `service: vercel-static` and HTTP 503. Do not put signup inside that stub. Paid plans still activate only after test confirmation or a signed webhook. Email links stay on screen in development until SMTP is configured.
