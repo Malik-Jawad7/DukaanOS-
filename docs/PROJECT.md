@@ -68,3 +68,4 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 
 - 2026-12-08: Node API plus SQLite is the running backend because no Supabase project credentials were configured. Postgres RLS is the migration to apply before any direct client access.
 - 2026-12-08: Development plan accounts are seeded locally and kept out of git. Production checkout still requires server-side payment confirmation.
+- 2026-12-08: The Vercel site was a static frontend, so `/api/plans` returned 404 and the pricing page showed "Request failed." `api/[...path].js` serves the published catalogue for that route and a JSON 503 for every other API route. Workspace actions still need the Node API.

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BarChart3, Boxes, CreditCard, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Banknote, BarChart3, Boxes, CreditCard, Quote, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
 import { api } from '../../lib/api';
 
 const MODULES = [
@@ -19,6 +19,19 @@ const STEPS = [
   { n: '02', title: 'Choose a plan', body: 'Start the one-time 7-day trial, or select a monthly plan. Paid plans wait for confirmed payment.' },
   { n: '03', title: 'Set up the workspace', body: 'Add the address, currency, and financial year. That creates your business workspace.' },
   { n: '04', title: 'Run the shop', body: 'Record sales, stock, and purchases. Another customer cannot see this data.' },
+];
+
+const SHOP_SAMPLE = [
+  { icon: Banknote, label: 'Sales Today', value: 'Rs. 48,500', trend: 'Today', note: 'Sample invoices' },
+  { icon: AlertTriangle, label: 'Stock Alerts', value: '06', trend: 'Low stock', note: 'Sample products' },
+  { icon: Truck, label: 'Outstanding Payables', value: 'Rs. 32,000', trend: 'Open bills', note: 'Sample suppliers' },
+  { icon: Wallet, label: 'Cash Balance', value: 'Rs. 85,750', trend: 'On hand', note: 'Sample registers' },
+];
+
+const TESTIMONIALS = [
+  { name: 'Ahmed Khan', role: 'Retail Store Owner', quote: 'DukaanOS helps me keep track of daily sales, products and stock in one organized workspace.' },
+  { name: 'Usman Ali', role: 'Wholesale Business Owner', quote: 'Managing customers, suppliers and outstanding payments becomes easier when everything is available in one place.' },
+  { name: 'Sara Malik', role: 'Small Business Owner', quote: 'The dashboard gives me a clearer view of my business operations and helps me stay organized.' },
 ];
 
 const FAQS = [
@@ -51,18 +64,23 @@ export default function LandingPage() {
             </Link>
           </div>
         </div>
-        <div className="rounded-3xl bg-[#0B1324] p-6 text-white shadow-xl">
+        <div className="rounded-3xl bg-[#0B1324] p-5 text-white shadow-xl sm:p-6">
           <p className="text-xs uppercase tracking-wider text-emerald-300">Workspace illustration</p>
           <p className="mt-2 font-display text-2xl font-semibold">Today in your shop</p>
-          <div className="mt-6 grid grid-cols-2 gap-3">
-            {['Sales', 'Stock alerts', 'Payables', 'Cash'].map((label) => (
-              <div key={label} className="rounded-2xl border border-white/10 bg-white/5 p-4">
-                <p className="text-xs text-slate-400">{label}</p>
-                <p className="mt-2 font-display text-xl">Your data</p>
+          <div className="mt-6 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
+            {SHOP_SAMPLE.map((item) => (
+              <div key={item.label} className="rounded-2xl border border-white/10 bg-white/5 p-4 transition duration-200 hover:-translate-y-0.5 hover:border-emerald-400/40">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-slate-400">{item.label}</p>
+                  <item.icon className="h-4 w-4 text-emerald-300" />
+                </div>
+                <p className="mt-3 font-display text-2xl font-semibold tabular-nums">{item.value}</p>
+                <p className="mt-2 text-xs text-emerald-200">{item.trend}</p>
+                <p className="text-xs text-slate-500">{item.note}</p>
               </div>
             ))}
           </div>
-          <p className="mt-4 text-xs text-slate-400">This panel is a product illustration. Registered workspaces do not share sample transactions.</p>
+          <p className="mt-4 text-xs leading-5 text-slate-400">Illustrative demo data. Registered workspaces maintain their own private business records.</p>
         </div>
       </section>
 
@@ -112,23 +130,25 @@ export default function LandingPage() {
                 <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
               </article>
             ))}
-            {plans.length === 0 && <p className="text-sm text-slate-300">Pricing loads when the API is running.</p>}
+            {plans.length === 0 && <p className="text-sm text-slate-300">Pricing did not load from the API. Open the pricing page for the catalogue and the error.</p>}
           </div>
         </div>
       </section>
 
       <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
-        <h2 className="font-display text-3xl font-bold">Sample testimonials</h2>
-        <p className="mt-2 text-sm text-slate-500">Sample content for the marketing page. These are not customer reviews from this installation.</p>
-        <div className="mt-6 grid gap-4 md:grid-cols-3">
-          {[
-            ['Sample, Lahore retailer', 'We needed sales and stock in one place without sharing a spreadsheet.'],
-            ['Sample, Karachi wholesaler', 'The trial let us enter our own customers before choosing a monthly plan.'],
-            ['Sample, Islamabad distributor', 'Payables and purchases finally match the warehouse, not a generic demo.'],
-          ].map(([who, quote]) => (
-            <figure key={who} className="rounded-2xl border border-slate-200 bg-white p-5">
-              <p className="text-sm leading-6 text-slate-700">“{quote}”</p>
-              <figcaption className="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">{who}</figcaption>
+        <p className="text-sm font-semibold uppercase tracking-[0.16em] text-emerald-700">Sample testimonials</p>
+        <h2 className="mt-2 font-display text-3xl font-bold">What a shop owner might say</h2>
+        <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-500">Sample testimonials — illustrative content, not verified customer reviews.</p>
+        <div className="mt-8 grid gap-4 md:grid-cols-3">
+          {TESTIMONIALS.map((item) => (
+            <figure key={item.name} className="flex h-full flex-col rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-slate-300">
+              <Quote className="h-5 w-5 text-emerald-700" />
+              <blockquote className="mt-4 flex-1 text-sm leading-6 text-slate-700">“{item.quote}”</blockquote>
+              <figcaption className="mt-6 border-t border-slate-100 pt-4">
+                <p className="font-semibold text-slate-950">{item.name}</p>
+                <p className="text-xs text-slate-500">{item.role}</p>
+                <p className="mt-1 text-[11px] uppercase tracking-wide text-slate-400">Fictional sample</p>
+              </figcaption>
             </figure>
           ))}
         </div>

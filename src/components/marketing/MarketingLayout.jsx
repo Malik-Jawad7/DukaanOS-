@@ -85,7 +85,7 @@ export default function MarketingLayout() {
         <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 sm:grid-cols-2 lg:grid-cols-6">
           <div className="sm:col-span-2">
             <LogoMark to="/" light />
-            <p className="mt-4 max-w-xs text-sm leading-6 text-slate-400">Complete control of your business. Each customer gets a separate workspace for sales, stock, purchases, and payments.</p>
+            <p className="mt-4 max-w-xs text-sm leading-6 text-slate-400">One workspace for managing sales, inventory, purchases and payments. Keep your business operations organized in one place.</p>
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Product</p>
@@ -102,27 +102,28 @@ export default function MarketingLayout() {
               <Link className="hover:text-white" to="/about">About</Link>
               <Link className="hover:text-white" to="/contact">Contact</Link>
               <Link className="hover:text-white" to="/signin">Sign In</Link>
+              <Link className="hover:text-white" to="/signup">Sign Up</Link>
             </div>
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Legal</p>
             <div className="mt-4 flex flex-col gap-2.5 text-sm">
-              <Link className="hover:text-white" to="/privacy">Privacy</Link>
-              <Link className="hover:text-white" to="/terms">Terms</Link>
+              <Link className="hover:text-white" to="/privacy">Privacy Policy</Link>
+              <Link className="hover:text-white" to="/terms">Terms & Conditions</Link>
             </div>
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Contact</p>
             <div className="mt-4 flex flex-col gap-2.5 text-sm">
-              <Link className="hover:text-white" to="/contact">Send a message</Link>
-              <p className="text-slate-400">Social accounts are not published. Use the contact form.</p>
+              <Link className="hover:text-white" to="/contact">Contact Us</Link>
+              <Link className="hover:text-white" to="/contact">Send a Message</Link>
             </div>
           </div>
         </div>
         <div className="border-t border-white/10">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-            <p>© {new Date().getFullYear()} DukaanOS. All rights reserved.</p>
-            <p>Sales, inventory, and billing for one business at a time.</p>
+            <p>© 2026 DukaanOS. All rights reserved.</p>
+            <p>Sales, inventory and business management in one workspace.</p>
           </div>
         </div>
       </footer>
