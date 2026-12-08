@@ -54,7 +54,7 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 flex flex-col bg-[#0B1324] text-slate-300 border-r border-slate-800/80 transition-all duration-200 ease-out shrink-0 ${
+        className={`print:hidden fixed lg:static inset-y-0 left-0 z-50 flex flex-col bg-[#0B1324] text-slate-300 border-r border-slate-800/80 transition-all duration-200 ease-out shrink-0 ${
           collapsed ? 'lg:w-[74px]' : 'lg:w-64'
         } w-64 ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
       >

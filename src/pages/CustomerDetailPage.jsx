@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Mail, MapPin, Phone, Plus, Wallet, Eye } from 'lucide-react';
+import { ArrowLeft, Mail, MapPin, Phone, Plus, Printer, Wallet, Eye } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../context/AppContext';
+import { documentHtml, printDocument } from '../lib/printDocument';
 import { PAYMENT_METHODS, PAYMENT_STATUSES } from '../data/paymentMockData';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -16,7 +17,7 @@ import TransactionDetailModal from '../components/payments/TransactionDetailModa
 export default function CustomerDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { customers, sales, payments, formatMoney, recordCustomerPayment } = useApp();
+  const { customers, sales, payments, formatMoney, recordCustomerPayment, activeBusiness } = useApp();
 
   const customer = customers.find((c) => c.id === id);
   const [payOpen, setPayOpen] = useState(false);
@@ -166,6 +167,32 @@ export default function CustomerDetailPage() {
         subtitle={`${customer.segment} · Contact: ${customer.contactName}`}
         actions={
           <>
+            <Button
+              variant="secondary"
+              onClick={() => printDocument({
+                title: `Ledger ${customer.name}`,
+                html: documentHtml({
+                  business: activeBusiness,
+                  title: `Customer ledger · ${customer.name}`,
+                  meta: [
+                    ['Contact', customer.contactName],
+                    ['Phone', customer.phone],
+                    ['Outstanding', formatMoney(customer.outstandingBalance)],
+                  ],
+                  columns: [
+                    { label: 'Invoice' },
+                    { label: 'Date' },
+                    { label: 'Status' },
+                    { label: 'Total', right: true },
+                  ],
+                  rows: customerSales.map((row) => [row.id, row.date, row.status, formatMoney(calcSaleTotals(row).total)]),
+                  note: 'Payments are listed separately in this customer record. Outstanding is the balance saved for this customer.',
+                }),
+              })}
+            >
+              <Printer className="h-4 w-4" />
+              Print ledger
+            </Button>
             <Button
               variant="secondary"
               onClick={() => {

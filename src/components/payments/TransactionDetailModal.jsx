@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  Printer,
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
@@ -12,54 +13,55 @@ import Modal from '../ui/Modal';
 import Badge from '../ui/Badge';
 import Button from '../ui/Button';
 import { useApp } from '../../context/AppContext';
+import { documentHtml, printDocument } from '../../lib/printDocument';
 import { formatFileSize } from './ReceiptUpload';
 import { getGatewayReadinessStatus } from '../../services/paymentGateway';
 
 export default function TransactionDetailModal({ transaction, open, onClose }) {
-  const { formatMoney, updatePaymentStatus, pushToast } = useApp();
+  const { formatMoney, updatePaymentStatus, pushToast, activeBusiness, customers, suppliers } = useApp();
 
   if (!transaction) return null;
 
   const isReceived = transaction.direction === 'received';
   const gatewayInfo = getGatewayReadinessStatus(transaction.paymentMethod);
 
+  const party = isReceived
+    ? customers.find((item) => item.id === transaction.partyId)
+    : suppliers.find((item) => item.id === transaction.partyId);
+
+  const printVoucher = () => {
+    printDocument({
+      title: `${isReceived ? 'Receipt' : 'Voucher'} ${transaction.id}`,
+      html: documentHtml({
+        business: activeBusiness,
+        title: isReceived ? `Customer receipt ${transaction.id}` : `Supplier payment voucher ${transaction.id}`,
+        meta: [
+          ['Date', `${transaction.date}${transaction.time ? ` ${transaction.time}` : ''}`],
+          [isReceived ? 'Customer' : 'Supplier', transaction.partyName],
+          ['Payment method', transaction.paymentMethod],
+          ['Reference', transaction.referenceId],
+          ['Related document', transaction.linkedDocId],
+          ['Recorded status', transaction.status],
+          [isReceived ? 'Customer outstanding' : 'Supplier payable', party ? formatMoney(isReceived ? party.outstandingBalance : party.outstandingPayable) : ''],
+        ],
+        totals: [
+          [isReceived ? 'Amount received' : 'Amount paid', formatMoney(transaction.transactionAmount)],
+        ],
+        note: transaction.notes || 'A reference number or uploaded file is stored with this record. It does not verify the payment with a bank.',
+      }),
+    });
+  };
+
   const handleDownloadReceipt = () => {
     const rec = transaction.receipt;
-    if (!rec) return;
-    if (rec.previewUrl) {
-      const a = document.createElement('a');
-      a.href = rec.previewUrl;
-      a.download = rec.name || `${transaction.id}-receipt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      pushToast('Receipt Downloaded', `Saved ${rec.name} locally.`);
-    } else {
-      // Sample mock receipt: generate a clean text voucher download
-      const content = [
-        `DUKAANOS PAYMENT RECEIPT (DEMO SAMPLE)`,
-        `----------------------------------------`,
-        `Transaction ID : ${transaction.id}`,
-        `Direction      : ${isReceived ? 'Payment Received' : 'Payment Sent'}`,
-        `Party          : ${transaction.partyName}`,
-        `Amount         : ${formatMoney(transaction.transactionAmount)}`,
-        `Method         : ${transaction.paymentMethod}`,
-        `Reference ID   : ${transaction.referenceId}`,
-        `Date & Time    : ${transaction.date} ${transaction.time || ''}`,
-        `Status         : ${transaction.status}`,
-        `Notes          : ${transaction.notes || '-'}`,
-      ].join('\n');
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${transaction.id}-receipt-summary.txt`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      pushToast('Sample Receipt Downloaded', `Generated demo receipt summary for ${transaction.id}.`);
-    }
+    if (!rec?.previewUrl) return;
+    const a = document.createElement('a');
+    a.href = rec.previewUrl;
+    a.download = rec.name || `${transaction.id}-receipt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    pushToast('Receipt file downloaded', 'The file is the attachment saved with this payment. It does not verify the payment.');
   };
 
   return (
@@ -174,12 +176,18 @@ export default function TransactionDetailModal({ transaction, open, onClose }) {
         <div className="border-t border-slate-100 pt-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <p className="text-xs font-semibold text-slate-900">Receipt Attachment</p>
-            {transaction.receipt && (
-              <Button variant="secondary" size="sm" onClick={handleDownloadReceipt}>
-                <Download className="h-3.5 w-3.5" />
-                Download Receipt
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onClick={printVoucher}>
+                <Printer className="h-3.5 w-3.5" />
+                Print / Save PDF
               </Button>
-            )}
+              {transaction.receipt?.previewUrl && (
+                <Button variant="secondary" size="sm" onClick={handleDownloadReceipt}>
+                  <Download className="h-3.5 w-3.5" />
+                  Download attachment
+                </Button>
+              )}
+            </div>
           </div>
 
           {!transaction.receipt ? (

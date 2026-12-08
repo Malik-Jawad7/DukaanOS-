@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { Plus, Search, ShoppingBag, Trash2, CheckCircle2, Clock, FileText } from 'lucide-react';
+import { Plus, Printer, Search, ShoppingBag, Trash2, CheckCircle2, Clock, FileText } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { documentHtml, printDocument, recordedSplit } from '../lib/printDocument';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import { Card } from '../components/ui/Card';
@@ -12,7 +13,7 @@ import Modal from '../components/ui/Modal';
 
 export default function PurchasesPage() {
   const location = useLocation();
-  const { purchases, suppliers, products, addPurchase, formatMoney } = useApp();
+  const { purchases, suppliers, products, addPurchase, formatMoney, activeBusiness } = useApp();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -423,11 +424,51 @@ export default function PurchasesPage() {
                 </tbody>
               </table>
             </div>
-            <div className="flex justify-between items-center pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
               <span className="text-xs font-medium text-slate-500">Total Bill Amount</span>
               <span className="text-base font-bold text-slate-900 tabular-nums">
                 {formatMoney(selectedPO.totalCost)}
               </span>
+            </div>
+            <div className="flex justify-end">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const supplier = suppliers.find((item) => item.id === selectedPO.supplierId);
+                  const recorded = recordedSplit(selectedPO.totalCost, selectedPO.paymentStatus === 'Unpaid' ? 'Pending' : selectedPO.paymentStatus);
+                  printDocument({
+                    title: `Purchase ${selectedPO.id}`,
+                    html: documentHtml({
+                      business: activeBusiness,
+                      title: `Purchase order ${selectedPO.id}`,
+                      meta: [
+                        ['Purchase date', selectedPO.date],
+                        ['Supplier', selectedPO.supplierName],
+                        ['Payment status', selectedPO.paymentStatus],
+                        ['Supplier payable', supplier ? formatMoney(supplier.outstandingPayable) : ''],
+                        ['Receiving', 'Stock was added when this purchase was saved'],
+                      ],
+                      columns: [
+                        { label: 'Product' },
+                        { label: 'Qty', right: true },
+                        { label: 'Unit cost', right: true },
+                        { label: 'Amount', right: true },
+                      ],
+                      rows: selectedPO.items.map((item) => [item.name, item.qty, formatMoney(item.unitCost), formatMoney(item.qty * item.unitCost)]),
+                      totals: [
+                        ['Total purchase', formatMoney(selectedPO.totalCost)],
+                        ['Amount recorded as paid', formatMoney(recorded.paid)],
+                        ['Remaining on this order', formatMoney(recorded.balance)],
+                      ],
+                      note: selectedPO.notes || '',
+                    }),
+                  });
+                }}
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print / Save PDF
+              </Button>
             </div>
           </div>
         )}

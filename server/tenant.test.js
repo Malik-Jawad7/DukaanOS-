@@ -389,3 +389,46 @@ test('postgres migration enables row level security for every tenant table', () 
   }
   assert.equal(postgres.includes('service_role'), false);
 });
+
+test('cross-site browser origin receives CORS and a secure session cookie', async () => {
+  process.env.APP_ORIGINS = 'https://dukaanos-six.vercel.app';
+  const health = await fetch(`${base}/api/health`, { headers: { Origin: 'https://dukaanos-six.vercel.app' } });
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('access-control-allow-origin'), 'https://dukaanos-six.vercel.app');
+  assert.equal(health.headers.get('access-control-allow-credentials'), 'true');
+  const body = await health.json();
+  assert.equal(body.service, 'dukaanos-api');
+  const preflight = await fetch(`${base}/api/auth/login`, {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://dukaanos-six.vercel.app', 'Access-Control-Request-Method': 'POST' },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://dukaanos-six.vercel.app');
+  const blocked = await fetch(`${base}/api/health`, { headers: { Origin: 'https://evil.example' } });
+  assert.equal(blocked.status, 403);
+  const guest = client();
+  const registered = await guest.send('/api/auth/register', {
+    method: 'POST',
+    headers: { Origin: 'https://dukaanos-six.vercel.app' },
+    body: {
+      fullName: 'Cross Site',
+      email: 'cross-site@dukaanos.test',
+      password: 'SafePass1',
+      businessName: 'Cross Site Mart',
+      businessType: 'Retail',
+      country: 'Pakistan',
+    },
+  });
+  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
+  await guest.send('/api/auth/verify', { method: 'POST', body: { token } });
+  const response = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { Origin: 'https://dukaanos-six.vercel.app', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cross-site@dukaanos.test', password: 'SafePass1' }),
+  });
+  const cookie = response.headers.get('set-cookie') || '';
+  assert.equal(response.status, 200);
+  assert.match(cookie, /SameSite=None/i);
+  assert.match(cookie, /Secure/i);
+  delete process.env.APP_ORIGINS;
+});

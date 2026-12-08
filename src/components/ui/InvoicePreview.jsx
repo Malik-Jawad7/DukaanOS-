@@ -1,14 +1,54 @@
 import React from 'react';
 import { Printer, CheckCircle2 } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../../context/AppContext';
+import { documentHtml, printDocument, recordedSplit } from '../../lib/printDocument';
 import Badge from './Badge';
 import Button from './Button';
 
 export default function InvoicePreview({ sale, onMarkPaid }) {
-  const { activeBusiness, formatMoney, pushToast } = useApp();
+  const { activeBusiness, customers, products, formatMoney } = useApp();
   if (!sale) return null;
 
   const { subtotal, discount, taxAmount, total } = calcSaleTotals(sale);
+  const recorded = recordedSplit(total, sale.status);
+  const customer = customers.find((item) => item.id === sale.customerId);
+
+  const printInvoice = () => {
+    printDocument({
+      title: `Invoice ${sale.id}`,
+      html: documentHtml({
+        business: activeBusiness,
+        title: `Sales invoice ${sale.id}`,
+        meta: [
+          ['Invoice date', sale.date],
+          ['Customer', sale.customerName],
+          ['Payment method', sale.paymentMethod],
+          ['Payment status', sale.status],
+          ['Customer outstanding', customer ? formatMoney(customer.outstandingBalance) : ''],
+        ],
+        columns: [
+          { label: 'Product' },
+          { label: 'SKU' },
+          { label: 'Qty', right: true },
+          { label: 'Unit price', right: true },
+          { label: 'Amount', right: true },
+        ],
+        rows: (sale.items || []).map((item) => {
+          const product = products.find((entry) => entry.id === item.productId);
+          return [item.name, product?.sku || product?.barcode || '', item.qty, formatMoney(item.unitPrice), formatMoney(item.qty * item.unitPrice)];
+        }),
+        totals: [
+          ['Subtotal', formatMoney(subtotal)],
+          ['Discount', formatMoney(discount)],
+          [`Tax (${sale.taxRate || 0}%)`, formatMoney(taxAmount)],
+          ['Grand total', formatMoney(total)],
+          ['Amount recorded as paid', formatMoney(recorded.paid)],
+          ['Remaining on this invoice', formatMoney(recorded.balance)],
+        ],
+        note: 'Paid and remaining amounts follow the invoice status saved on this sale. A receipt upload does not verify the payment.',
+      }),
+    });
+  };
 
   return (
     <div className="space-y-5">
@@ -103,7 +143,7 @@ export default function InvoicePreview({ sale, onMarkPaid }) {
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => pushToast('Print Ready', `Invoice ${sale.id} formatted for print.`)}
+          onClick={printInvoice}
         >
           <Printer className="h-3.5 w-3.5" />
           Print / Save PDF
