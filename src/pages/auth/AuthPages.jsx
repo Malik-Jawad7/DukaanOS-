@@ -68,10 +68,10 @@ export function SignInPage() {
   return (
     <AuthShell title="Sign in" subtitle="Use the business email you verified.">
       <form onSubmit={onSubmit} className="space-y-4">
-        <Field label="Business email">
+        <Field label="Business email" required>
           <input type="email" autoComplete="email" required className={inputClass} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
         </Field>
-        <Field label="Password">
+        <Field label="Password" required>
           <input type="password" autoComplete="current-password" required className={inputClass} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
         <FormNote>{error}</FormNote>
@@ -116,13 +116,13 @@ export function SignUpPage() {
     <AuthShell wide title="Create your account" subtitle="We will not mark this account verified until the email link is used.">
       <form onSubmit={onSubmit} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Full name"><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
-          <Field label="Business email"><input type="email" required autoComplete="email" className={inputClass} value={form.email} onChange={set('email')} /></Field>
-          <Field label="Password" hint="At least 8 characters, with a letter and a number.">
+          <Field label="Full name" required><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
+          <Field label="Business email" required><input type="email" required autoComplete="email" className={inputClass} value={form.email} onChange={set('email')} /></Field>
+          <Field label="Password" required hint="At least 8 characters, with a letter and a number.">
             <input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.password} onChange={set('password')} />
           </Field>
-          <Field label="Confirm password"><input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
-          <Field label="Business name"><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
+          <Field label="Confirm password" required><input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
+          <Field label="Business name" required><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
           <Field label="Business type">
             <select className={inputClass} value={form.businessType} onChange={set('businessType')}>
               {TYPES.map((type) => <option key={type}>{type}</option>)}

@@ -26,14 +26,6 @@ import PaymentsReceivedPage from './pages/PaymentsReceivedPage';
 import PaymentsSentPage from './pages/PaymentsSentPage';
 import TransactionHistoryPage from './pages/TransactionHistoryPage';
 
-function HomeEntry() {
-  const { auth } = useApp();
-  if (!auth.checked) return <ScreenState title="Opening DukaanOS" />;
-  const next = destinationFor(auth);
-  if (auth.user && next) return <Navigate to={next} replace />;
-  return <LandingPage />;
-}
-
 function RequireVerified({ children }) {
   const { auth } = useApp();
   if (!auth.checked) return <ScreenState title="Checking your session" />;
@@ -78,7 +70,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route element={<MarketingLayout />}>
-        <Route path="/" element={<HomeEntry />} />
+        <Route path="/" element={<LandingPage />} />
         <Route path="/features" element={<FeaturesPage />} />
         <Route path="/solutions" element={<SolutionsPage />} />
         <Route path="/pricing" element={<PricingPage />} />

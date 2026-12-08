@@ -116,7 +116,12 @@ function rateLimit(key, limit, windowMs) {
 function originAllowed(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
-  const allowed = new Set([appOrigin(), 'http://localhost:5173', 'http://127.0.0.1:5173']);
+  const allowed = new Set([
+    appOrigin(),
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    ...String(process.env.APP_ORIGINS || '').split(',').map((item) => item.trim()).filter(Boolean),
+  ]);
   return allowed.has(origin);
 }
 
