@@ -8,7 +8,7 @@ import {
   Printer,
   Search,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useApp, localToday } from '../context/AppContext';
 import { documentHtml, printDocument } from '../lib/printDocument';
 import { PAYMENT_METHODS, PAYMENT_STATUSES } from '../data/paymentMockData';
 import PageHeader from '../components/ui/PageHeader';
@@ -25,21 +25,17 @@ const TABS = [
   { id: 'sent', label: 'Sent Payments' },
 ];
 
+function shiftDays(days) {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
 function getCutoffDate(range) {
-  const anchor = new Date('2026-12-07T00:00:00');
-  if (range === '7D') {
-    anchor.setDate(anchor.getDate() - 7);
-    return anchor.toISOString().slice(0, 10);
-  }
-  if (range === '30D') {
-    anchor.setDate(anchor.getDate() - 30);
-    return anchor.toISOString().slice(0, 10);
-  }
-  if (range === '90D') {
-    anchor.setDate(anchor.getDate() - 90);
-    return anchor.toISOString().slice(0, 10);
-  }
-  return '2026-01-01';
+  if (range === '7D') return shiftDays(7);
+  if (range === '30D') return shiftDays(30);
+  if (range === '90D') return shiftDays(90);
+  return '2000-01-01';
 }
 
 export default function TransactionHistoryPage() {
@@ -50,7 +46,7 @@ export default function TransactionHistoryPage() {
   const [methodFilter, setMethodFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [dateRange, setDateRange] = useState('30D');
-  const [customRange, setCustomRange] = useState({ from: '2026-11-01', to: '2026-12-07' });
+  const [customRange, setCustomRange] = useState({ from: shiftDays(30), to: localToday() });
   const [selectedTx, setSelectedTx] = useState(null);
 
   const filtered = useMemo(() => {

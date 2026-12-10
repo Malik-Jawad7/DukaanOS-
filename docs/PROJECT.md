@@ -6,8 +6,8 @@ Multi-tenant business workspace. Each customer has an account, one organization,
 
 - React 19, Vite 6, Tailwind 4, React Router 7
 - Node.js API on 127.0.0.1:8787, proxied by Vite at http://localhost:5173/api
-- SQLite via `node:sqlite` at `server/data/dukaanos.sqlite`
-- PostgreSQL/Supabase SQL with row level security in `supabase/migrations`. The React app does not talk to Supabase until that project is configured. Do not put the secret server key in frontend env.
+- SQLite via `node:sqlite` at `server/data/dukaanos.sqlite` when `DATABASE_URL` is unset
+- PostgreSQL via `pg` when `DATABASE_URL` is set. Apply `supabase/migrations/20261208000000_init.sql` once with `npm run db:migrate`. The React app does not open the database.
 
 ## How to run / test / build
 
@@ -17,17 +17,18 @@ copy .env.example .env
 npm run dev
 npm test
 npm run build
+npm run db:migrate
 ```
 
-`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set. `npm run seed:plans` creates four local sample workspaces (`is_demo`) and writes passwords to `server/data/test-accounts.local.txt`. It refuses to run when `NODE_ENV=production`. Neither command runs on server start, and neither writes into an existing workspace.
+`npm run dev` starts the API and Vite. `npm test` uses a temporary SQLite file even if `DATABASE_URL` is set. Postgres checks run only when `DUKAANOS_PG_TEST_URL` points at a disposable database. `npm run db:migrate` reads `DATABASE_URL`, applies the existing SQL file once, and does not open the SQLite file. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set. `npm run seed:plans` creates four local sample workspaces (`is_demo`) and writes passwords to `server/data/test-accounts.local.txt`. It refuses to run when `NODE_ENV=production`. Seed commands stay on SQLite and do not run on server start.
 
 ## Folder map
 
 - `src/pages` dashboard modules, marketing, auth, billing, admin
 - `src/context/AppContext.jsx` session and tenant data for the existing screens
 - `shared/plans.js` catalogue seeded into `subscription_plans`
-- `server/` API, SQLite schema, tenant checks
-- `supabase/migrations` Postgres policies for a later direct-database deployment
+- `server/` API, SQLite schema, Postgres adapter (`server/db.js`, `server/migrate-pg.js`)
+- `supabase/migrations` one-time Postgres schema and row level security
 
 ## Key flows and business rules
 
@@ -47,24 +48,26 @@ npm run build
 
 ## Env vars
 
-See `.env.example`. Names: `NODE_ENV`, `HOST`, `PORT`, `APP_ORIGIN`, `APP_ORIGINS`, `VITE_API_BASE`, `SESSION_SECRET`, `PAYMENTS_MODE`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_PROVIDER`, `PLATFORM_ADMIN_EMAILS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `DUKAANOS_DB_PATH`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
+See `.env.example`. Names: `NODE_ENV`, `HOST`, `PORT`, `APP_ORIGIN`, `APP_ORIGINS`, `VITE_API_BASE`, `SESSION_SECRET`, `PAYMENTS_MODE`, `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_PROVIDER`, `PLATFORM_ADMIN_EMAILS`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `DUKAANOS_DB_PATH`, `DATABASE_URL`, `DUKAANOS_PG_TEST_URL`, `DEMO_OWNER_EMAIL`, `DEMO_OWNER_PASSWORD`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`.
 
-SMTP names are reserved. The server does not send mail yet. Development shows the verification link. Production does not.
+SMTP sends mail only when `SMTP_HOST` and `SMTP_FROM` are set. Development also shows the verification link. Production does not.
 
 ## Do not change
 
 - Do not activate a paid plan from a button click without server confirmation.
 - Do not load one customer's rows into another session.
-- Do not commit `.env`, `server/data`, or the Supabase secret key.
+- Do not commit `.env`, `server/data`, `DATABASE_URL`, or the Supabase secret key.
+- Do not copy the SQLite file into Postgres. Migrate an empty database, then let the API insert the plan catalogue.
 
 ## Current WIP + next steps
 
 - Local API and RLS migration are in place. Supabase Auth is not connected.
-- Print uses the browser dialog on saved invoices, purchases, payments, expenses, ledgers, and reports.
+- Print uses the browser dialog for an 80mm receipt, a 58mm receipt, or an A4 invoice. The shopkeeper picks the printer in that dialog. There is no silent print. Save as PDF is the dialog option, not a separate PDF file.
 - A sale return restores stock once. A purchase can wait for receiving. Repeating the return, the receipt, or the same Idempotency-Key does not move stock again.
 - SMTP sends verification and reset mail only when `SMTP_HOST` and `SMTP_FROM` are set. The API reports `delivered: false` when they are not.
 - Sign-in waits for `/api/session`. It does not send the browser to `/dashboard` without a verified user. A new workspace has no products, sales, or customers until that business adds them. Existing saved workspaces are left in the database.
 - The public Vercel site is still website-only until the Node API is deployed and `VITE_API_BASE` is set.
+- Postgres is implemented behind `DATABASE_URL` after `npm run db:migrate`. No hosted database is connected, and SnapDeploy is not configured.
 - Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
 - Mail delivery is not connected.
 - Shop payments can be Cash, bank transfer, card, Easypaisa, JazzCash, or Raast. A receipt does not verify a payment.
@@ -78,10 +81,21 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 - 2026-12-09: Production signup stays unavailable until the Node API is hosted with a disk. SQLite cannot persist on Vercel. The browser site must set `VITE_API_BASE` to that API origin. The API allows that origin through `APP_ORIGINS` and sets `SameSite=None; Secure` only for an https cross-site request.
 - 2026-12-09: Email verification is a one-time token stored as a hash. Opening the link saves `email_verified_at` and creates that user's workspace. The verify page no longer keeps the unverified message after success. Pricing and payment confirmation were left unchanged.
 - 2026-12-09: `/signin` only leaves the form when `destinationFor` returns a path for the checked session. Saved workspaces such as Ahmed Traders stay in SQLite; they are not seeded demo rows.
-- 2026-12-09: The running API stays the existing Node server. A second Express/Prisma app was not added. Postgres RLS SQL now includes returns and idempotency tables. Switching the live database to Postgres still needs a database URL and is not done.
+- 2026-12-09: The running API stays the existing Node server. A second Express/Prisma app was not added. Postgres RLS SQL now includes returns and idempotency tables.
 - 2026-12-10: The plan chosen at signup is stored on that workspace. Trial starts immediately. Starter, Growth, and Business stay unpaid until the existing payment confirmation. Module access uses `shared/plans.js` and is enforced on the API.
 - 2026-12-10: Checkout requires the session cookie set at sign-in. Verification does not create that session. Starter, Growth, and Business dashboards follow different feature sets.
+- 2026-12-10: The Vercel site is still the static stub. Production signup needs a separate Node host, a new SQLite file, and `VITE_API_BASE` set before the frontend build. Cross-site session cookies are `Partitioned`.
+- 2026-12-11: SQLite remains the default. `DATABASE_URL` selects Postgres, transactions use a dedicated pool client, and `npm run db:migrate` applies the existing SQL file once.
+- 2026-12-11: Dashboard totals come from the signed-in workspace. A sale can override the selling price. A purchase can add extra charges and can wait to receive stock. No new tables.
 
 ## Production API
 
-The website at `https://dukaanos-six.vercel.app` does not run accounts, sales, or payments. Deploy `node server/index.js` on a host with a persistent disk. Set `HOST=0.0.0.0`, `NODE_ENV=production`, `SESSION_SECRET`, `APP_ORIGIN=https://dukaanos-six.vercel.app`, `APP_ORIGINS=https://dukaanos-six.vercel.app`, and `PAYMENTS_MODE`. Then set Vercel `VITE_API_BASE` to the API origin and redeploy the frontend. `GET /api/health` on the Node process returns `service: dukaanos-api`. The Vercel stub returns `service: vercel-static` and HTTP 503. Do not put signup inside that stub. Paid plans still activate only after test confirmation or a signed webhook. Email links stay on screen in development until SMTP is configured.
+Checked 2026-12-10: `https://dukaanos-six.vercel.app/api/health` and `/api/auth/register` return HTTP 503, `service: vercel-static`, `API_NOT_CONFIGURED`. The site is not connected. Do not deploy the API onto Vercel.
+
+Host `node server/index.js` as one long-running process with a persistent disk. Without `DATABASE_URL`, SQLite is a single file (`DUKAANOS_DB_PATH`, otherwise `server/data/dukaanos.sqlite`). Start that file empty on the server. The first boot inserts the plan catalogue only. Do not copy the local database. With `DATABASE_URL`, run `npm run db:migrate` once against that empty database before boot. The API role must bypass forced row level security (Supabase `postgres`, or a Neon role that can `SET ROLE neon_superuser`). A second API instance can share Postgres. It would not share a SQLite file.
+
+Vercel, set before the frontend build, then redeploy: `VITE_API_BASE` = the API origin, no path and no trailing slash. The browser then calls that host with `credentials: include`. Requests to the Vercel domain `/api` stay on the stub.
+
+API host: `HOST=0.0.0.0`, `NODE_ENV=production`, `SESSION_SECRET`, `APP_ORIGIN=https://dukaanos-six.vercel.app`, `APP_ORIGINS=https://dukaanos-six.vercel.app`, `PAYMENTS_MODE`, and either `DATABASE_URL` or `DUKAANOS_DB_PATH` on the disk. Add `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and auth fields if the provider requires them, or production signup cannot be verified. `PAYMENTS_MODE=live` refuses the test phrase and waits for `PAYMENT_WEBHOOK_SECRET`. An https cross-site login sets `HttpOnly; Secure; SameSite=None; Partitioned`.
+
+`GET /api/health` on the Node process must return `service: dukaanos-api` before any signup test. Two new emails, each choosing a plan, verifying, signing in, and confirming the other account's records are absent, is the production check. It has not been run.

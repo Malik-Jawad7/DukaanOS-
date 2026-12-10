@@ -22,10 +22,10 @@ const STEPS = [
 ];
 
 const SHOP_SAMPLE = [
-  { icon: Banknote, label: 'Sales Today', value: 'Rs. 48,500', trend: 'Today', note: 'Sample invoices' },
-  { icon: AlertTriangle, label: 'Stock Alerts', value: '06', trend: 'Low stock', note: 'Sample products' },
-  { icon: Truck, label: 'Outstanding Payables', value: 'Rs. 32,000', trend: 'Open bills', note: 'Sample suppliers' },
-  { icon: Wallet, label: 'Cash Balance', value: 'Rs. 85,750', trend: 'On hand', note: 'Sample registers' },
+  { icon: Banknote, label: 'Sales today', value: 'Your invoices', trend: 'After you sell', note: 'Counted from this workspace' },
+  { icon: AlertTriangle, label: 'Stock alerts', value: 'Your products', trend: 'Low stock', note: 'Counted from this workspace' },
+  { icon: Truck, label: 'Supplier payables', value: 'Your bills', trend: 'Open bills', note: 'Counted from this workspace' },
+  { icon: Wallet, label: 'Cash balance', value: 'Your register', trend: 'On hand', note: 'Counted from this workspace' },
 ];
 
 const TESTIMONIALS = [

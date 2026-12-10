@@ -12,8 +12,9 @@ if (!email || !password) {
   process.exit(1);
 }
 
-const db = openDatabase();
-if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
+// The labelled sample stays on the local SQLite file. DATABASE_URL is for the API and db:migrate.
+const db = await openDatabase(undefined, { driver: 'sqlite' });
+if (await db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
   console.error('That email already has an account. Refusing to overwrite it.');
   process.exit(1);
 }
@@ -23,25 +24,25 @@ const userId = randomUUID();
 const orgId = randomUUID();
 const ts = nowIso();
 
-db.exec('BEGIN');
-db.prepare(
+await db.exec('BEGIN');
+await db.prepare(
   `INSERT INTO users (id, full_name, email, password_hash, email_verified_at, signup_draft, created_at, updated_at)
    VALUES (?, 'Sample Owner', ?, ?, ?, ?, ?, ?)`
 ).run(userId, email, passwordHash, ts, JSON.stringify({ businessName: 'Sample Mart', businessType: 'Retail', country: 'Pakistan' }), ts, ts);
-db.prepare(
+await db.prepare(
   `INSERT INTO profiles (user_id, full_name, avatar_initials, created_at, updated_at) VALUES (?, 'Sample Owner', ?, ?, ?)`
 ).run(userId, initials('Sample Owner'), ts, ts);
-db.prepare(
+await db.prepare(
   `INSERT INTO organizations (
     id, name, business_type, address, country, currency, phone, financial_year, language,
     tax_rate, location, status, owner_user_id, is_demo, onboarding_completed, created_at, updated_at
   ) VALUES (?, 'Sample Mart (Sample workspace)', 'Retail', 'Sample address', 'Pakistan', 'PKR', '+92 300 0000000', 'July', 'en', 17, 'Lahore', 'active', ?, 1, 1, ?, ?)`
 ).run(orgId, userId, ts, ts);
-db.prepare(
+await db.prepare(
   `INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`
 ).run(randomUUID(), orgId, userId, ts);
-db.prepare(`INSERT INTO business_settings (organization_id, locations_json, updated_at) VALUES (?, '[]', ?)`).run(orgId, ts);
-db.prepare(
+await db.prepare(`INSERT INTO business_settings (organization_id, locations_json, updated_at) VALUES (?, '[]', ?)`).run(orgId, ts);
+await db.prepare(
   `INSERT INTO subscriptions (
     id, organization_id, plan_id, status, billing_start, next_billing_date, expires_at,
     payment_status, renewal_status, provider, created_at, updated_at
@@ -56,8 +57,8 @@ const insertInventory = db.prepare(
   `INSERT INTO inventory (id, organization_id, product_id, stock, min_stock, sold_units, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
 );
 for (const product of INITIAL_PRODUCTS) {
-  insertProduct.run(product.id, orgId, product.name, product.category, product.sku, product.barcode, product.purchasePrice, product.sellingPrice, product.unit, product.status, ts, ts);
-  insertInventory.run(randomUUID(), orgId, product.id, product.stock, product.minStock, product.soldUnits, ts);
+  await insertProduct.run(product.id, orgId, product.name, product.category, product.sku, product.barcode, product.purchasePrice, product.sellingPrice, product.unit, product.status, ts, ts);
+  await insertInventory.run(randomUUID(), orgId, product.id, product.stock, product.minStock, product.soldUnits, ts);
 }
 
 const insertCustomer = db.prepare(
@@ -67,7 +68,7 @@ const insertCustomer = db.prepare(
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 for (const customer of INITIAL_CUSTOMERS) {
-  insertCustomer.run(customer.id, orgId, customer.name, customer.contactName, customer.phone, customer.email, customer.city, customer.address, customer.totalPurchases, customer.outstandingBalance, customer.creditLimit, customer.ordersCount, customer.lastOrderDate, customer.segment, customer.notes, ts);
+  await insertCustomer.run(customer.id, orgId, customer.name, customer.contactName, customer.phone, customer.email, customer.city, customer.address, customer.totalPurchases, customer.outstandingBalance, customer.creditLimit, customer.ordersCount, customer.lastOrderDate, customer.segment, customer.notes, ts);
 }
 
 const insertSupplier = db.prepare(
@@ -77,7 +78,7 @@ const insertSupplier = db.prepare(
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 for (const supplier of INITIAL_SUPPLIERS) {
-  insertSupplier.run(supplier.id, orgId, supplier.name, supplier.contactPerson, supplier.phone, supplier.email, supplier.city, supplier.category, supplier.totalSupplied, supplier.outstandingPayable, supplier.leadTimeDays, supplier.paymentTerms, supplier.lastPurchaseDate, supplier.rating, ts);
+  await insertSupplier.run(supplier.id, orgId, supplier.name, supplier.contactPerson, supplier.phone, supplier.email, supplier.city, supplier.category, supplier.totalSupplied, supplier.outstandingPayable, supplier.leadTimeDays, supplier.paymentTerms, supplier.lastPurchaseDate, supplier.rating, ts);
 }
 
 const insertSale = db.prepare(
@@ -85,7 +86,7 @@ const insertSale = db.prepare(
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?)`
 );
 for (const sale of INITIAL_SALES) {
-  insertSale.run(sale.id, orgId, sale.date, sale.customerId, sale.customerName, JSON.stringify(sale.items), sale.discount, sale.taxRate, sale.paymentMethod, sale.status, ts);
+  await insertSale.run(sale.id, orgId, sale.date, sale.customerId, sale.customerName, JSON.stringify(sale.items), sale.discount, sale.taxRate, sale.paymentMethod, sale.status, ts);
 }
 
 const insertPurchase = db.prepare(
@@ -93,7 +94,7 @@ const insertPurchase = db.prepare(
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 for (const purchase of INITIAL_PURCHASES) {
-  insertPurchase.run(purchase.id, orgId, purchase.date, purchase.supplierId, purchase.supplierName, JSON.stringify(purchase.items), purchase.totalCost, purchase.paymentStatus, purchase.notes, ts);
+  await insertPurchase.run(purchase.id, orgId, purchase.date, purchase.supplierId, purchase.supplierName, JSON.stringify(purchase.items), purchase.totalCost, purchase.paymentStatus, purchase.notes, ts);
 }
 
 const insertExpense = db.prepare(
@@ -101,7 +102,7 @@ const insertExpense = db.prepare(
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 for (const expense of INITIAL_EXPENSES) {
-  insertExpense.run(expense.id, orgId, expense.date, expense.category, expense.title, expense.vendor, expense.paymentMethod, expense.amount, expense.status, ts);
+  await insertExpense.run(expense.id, orgId, expense.date, expense.category, expense.title, expense.vendor, expense.paymentMethod, expense.amount, expense.status, ts);
 }
 
 const insertPayment = db.prepare(
@@ -112,13 +113,13 @@ const insertPayment = db.prepare(
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 );
 for (const payment of INITIAL_PAYMENTS) {
-  insertPayment.run(
+  await insertPayment.run(
     payment.id, orgId, payment.direction, payment.partyType, payment.partyId, payment.partyName, payment.partyContact,
     payment.linkedDocId, payment.transactionAmount, payment.amountReceived, payment.amountPaid, payment.paymentMethod,
     payment.channelDetails, payment.referenceId, payment.date, payment.time, payment.status, payment.notes, ts
   );
 }
 
-db.exec('COMMIT');
+await db.exec('COMMIT');
 db.close();
 console.log(`Sample workspace created for ${email}. Sign in after verifying is unnecessary: this operator seed is already verified and labelled Sample workspace.`);
