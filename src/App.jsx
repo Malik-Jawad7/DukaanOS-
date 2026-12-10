@@ -12,6 +12,7 @@ import { AccountPage, BillingPage, CheckoutPage, OnboardingPage, PlansPage, Susp
 import AdminPage from './pages/admin/AdminPage';
 import DashboardPage from './pages/DashboardPage';
 import SalesPage from './pages/SalesPage';
+import { AuditPage, BranchesPage, WarehousesPage } from './pages/PlanModulesPage';
 import PurchasesPage from './pages/PurchasesPage';
 import InventoryPage from './pages/InventoryPage';
 import CustomersPage from './pages/CustomersPage';
@@ -41,19 +42,30 @@ function RequireWorkspace() {
   if (auth.error) return <ScreenState title="API is not running" body={auth.error} />;
   if (!auth.user) return <Navigate to="/signin" replace />;
   if (!auth.user.emailVerified) return <Navigate to="/verify-email" replace />;
-  const next = destinationFor(auth);
+  if (!auth.organization?.id) return <Navigate to="/plans" replace />;
+  const next = destinationFor(auth, { allowPendingDashboard: true });
   if (next && next !== '/dashboard') return <Navigate to={next} replace />;
   return <AppShell />;
 }
 
 function RequireFeature({ feature, children }) {
-  const { entitlements, subscription } = useApp();
+  const { entitlements, planFeatures, subscription, accessMode } = useApp();
   if (entitlements?.[feature]) return children;
+  const included = Boolean(planFeatures?.[feature]);
+  const pending = included && accessMode !== 'full' && accessMode !== 'readonly';
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-8">
-      <h1 className="font-display text-2xl font-bold">Not included in {subscription?.planName || 'this plan'}</h1>
-      <p className="mt-2 max-w-lg text-sm text-slate-600">This module is turned off by the workspace plan. Upgrade from Subscription to use it. Your other records stay in place.</p>
-      <a href="/billing" className="mt-4 inline-flex text-sm font-semibold text-emerald-700">View plans</a>
+      <h1 className="font-display text-2xl font-bold">
+        {pending ? `${subscription?.planName || 'This plan'} is not active yet` : `Not included in ${subscription?.planName || 'this plan'}`}
+      </h1>
+      <p className="mt-2 max-w-lg text-sm text-slate-600">
+        {pending
+          ? 'The plan is saved on this workspace. Registration does not confirm payment, so this module stays locked until the server accepts payment.'
+          : 'This module is turned off by the workspace plan. Upgrade from Subscription to use it. Your other records stay in place.'}
+      </p>
+      <a href={pending ? '/checkout' : '/billing'} className="mt-4 inline-flex text-sm font-semibold text-emerald-700">
+        {pending ? 'Review payment' : 'View plans'}
+      </a>
     </div>
   );
 }
@@ -62,7 +74,11 @@ function RequireAdmin() {
   const { auth } = useApp();
   if (!auth.checked) return <ScreenState title="Checking access" />;
   if (!auth.user) return <Navigate to="/signin" replace />;
-  if (!auth.user.isPlatformAdmin) return <Navigate to="/dashboard" replace />;
+  if (!auth.user.emailVerified) return <Navigate to="/verify-email" replace />;
+  if (!auth.user.isPlatformAdmin) {
+    const next = destinationFor(auth);
+    return <Navigate to={next || '/signin'} replace />;
+  }
   return <AdminPage />;
 }
 
@@ -92,6 +108,10 @@ function AppRoutes() {
       <Route element={<RequireWorkspace />}>
         <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/sales" element={<RequireFeature feature="sales"><SalesPage /></RequireFeature>} />
+        <Route path="/pos" element={<RequireFeature feature="pos"><SalesPage mode="pos" /></RequireFeature>} />
+        <Route path="/warehouses" element={<RequireFeature feature="warehouses"><WarehousesPage /></RequireFeature>} />
+        <Route path="/branches" element={<RequireFeature feature="multiLocation"><BranchesPage /></RequireFeature>} />
+        <Route path="/audit" element={<RequireFeature feature="audit"><AuditPage /></RequireFeature>} />
         <Route path="/purchases" element={<RequireFeature feature="purchases"><PurchasesPage /></RequireFeature>} />
         <Route path="/inventory" element={<RequireFeature feature="inventory"><InventoryPage /></RequireFeature>} />
         <Route path="/customers" element={<RequireFeature feature="customers"><CustomersPage /></RequireFeature>} />

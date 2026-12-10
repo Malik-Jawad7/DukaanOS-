@@ -11,6 +11,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { useApp, calcSaleTotals } from '../context/AppContext';
+import { api } from '../lib/api';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
 import { Card, CardHeader } from '../components/ui/Card';
@@ -21,9 +22,11 @@ import Modal from '../components/ui/Modal';
 import InvoicePreview from '../components/ui/InvoicePreview';
 import { SALE_PAYMENT_METHODS as PAYMENT_METHODS } from '../../shared/paymentMethods.js';
 
-export default function SalesPage() {
+export default function SalesPage({ mode = 'invoice' }) {
   const location = useLocation();
-  const { sales, customers, products, activeBusiness, addSale, updateSaleStatus, formatMoney } = useApp();
+  const { sales, customers, products, activeBusiness, addSale, updateSaleStatus, returnSale, formatMoney, entitlements } = useApp();
+  const [barcode, setBarcode] = useState('');
+  const [barcodeError, setBarcodeError] = useState('');
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -95,6 +98,7 @@ export default function SalesPage() {
       taxRate: activeBusiness.taxRate,
       paymentMethod,
       status: paymentStatus,
+      ...(mode === 'pos' ? { channel: 'pos' } : {}),
     };
   }, [selectedCustomerId, lineItems, discount, paymentMethod, paymentStatus, customers, products, activeBusiness]);
 
@@ -182,8 +186,8 @@ export default function SalesPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Sales & Invoicing"
-        subtitle="Create GST/VAT invoices, track payments, and preview live receipts"
+        title={mode === 'pos' ? 'Point of sale' : 'Sales & Invoicing'}
+        subtitle={mode === 'pos' ? 'Scan a barcode, then record the sale. Starter invoices do not include this register.' : 'Create invoices, track payments, and preview receipts'}
         actions={
           <Button onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" />
@@ -191,6 +195,31 @@ export default function SalesPage() {
           </Button>
         }
       />
+
+      {(mode === 'pos' || entitlements?.pos) && (
+        <form
+          className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-end"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setBarcodeError('');
+            try {
+              const data = await api(`/api/products/barcode/${encodeURIComponent(barcode.trim())}`);
+              setLineItems([{ productId: data.product.id, qty: 1 }]);
+              setCreateOpen(true);
+              setBarcode('');
+            } catch (err) {
+              setBarcodeError(err.message);
+            }
+          }}
+        >
+          <label className="flex-1 text-sm">
+            <span className="font-medium text-slate-800">Barcode</span>
+            <input className="mt-1.5 h-11 w-full rounded-lg border border-slate-200 px-3" value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="Scan or type" />
+          </label>
+          <Button type="submit">Find product</Button>
+          {barcodeError && <p className="text-sm text-rose-600 sm:mb-2">{barcodeError}</p>}
+        </form>
+      )}
 
       {/* Sales Overview Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -290,6 +319,10 @@ export default function SalesPage() {
               onMarkPaid={(id) => {
                 updateSaleStatus(id, 'Paid');
                 setPreviewSale((prev) => (prev?.id === id ? { ...prev, status: 'Paid' } : prev));
+              }}
+              onReturn={async (id) => {
+                const sale = await returnSale(id, 'Returned from the invoice');
+                if (sale) setPreviewSale(sale);
               }}
             />
           </Card>
@@ -475,6 +508,10 @@ export default function SalesPage() {
           onMarkPaid={(id) => {
             updateSaleStatus(id, 'Paid');
             setPreviewSale((prev) => (prev?.id === id ? { ...prev, status: 'Paid' } : prev));
+          }}
+          onReturn={async (id) => {
+            const sale = await returnSale(id, 'Returned from the invoice');
+            if (sale) setPreviewSale(sale);
           }}
         />
       </Modal>

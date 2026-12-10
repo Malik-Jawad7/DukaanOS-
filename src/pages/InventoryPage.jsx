@@ -14,7 +14,7 @@ import { useApp } from '../context/AppContext';
 import { PRODUCT_CATEGORIES } from '../data/mockData';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
-import { Card } from '../components/ui/Card';
+import { Card, CardHeader } from '../components/ui/Card';
 import DataTable from '../components/ui/DataTable';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
@@ -35,7 +35,7 @@ const EMPTY_FORM = {
 
 export default function InventoryPage() {
   const location = useLocation();
-  const { products, saveProduct, adjustStock, formatMoney } = useApp();
+  const { products, movements, saveProduct, adjustStock, formatMoney } = useApp();
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -350,6 +350,25 @@ export default function InventoryPage() {
             <option value="Out">Out of Stock</option>
           </select>
         </div>
+      </Card>
+
+      <Card>
+        <CardHeader title="Stock movements" subtitle="Every sale, receipt, return, and adjustment in this workspace" />
+        {movements.length === 0 ? (
+          <p className="text-sm text-slate-500">No stock movements yet.</p>
+        ) : (
+          <ul className="divide-y divide-slate-100 text-sm">
+            {movements.slice(0, 8).map((row) => (
+              <li key={row.id} className="flex items-center justify-between gap-3 py-2">
+                <span>
+                  <span className="font-medium text-slate-900">{row.productName}</span>
+                  <span className="ml-2 text-slate-500">{row.reason}</span>
+                </span>
+                <span className="tabular-nums font-semibold text-slate-900">{row.delta > 0 ? `+${row.delta}` : row.delta}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </Card>
 
       <DataTable

@@ -129,6 +129,7 @@ export default function LandingPage() {
                 <p className="text-sm text-slate-300">{plan.audience}</p>
                 <h3 className="mt-2 font-display text-xl font-bold">{plan.name}</h3>
                 <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
+                <Link to={`/signup?plan=${plan.id}`} className="mt-4 inline-flex text-sm font-semibold text-emerald-300">Choose {plan.name}</Link>
               </article>
             ))}
             {plans.length === 0 && <p className="text-sm text-slate-300">Pricing did not load from the API. Open the pricing page for the catalogue and the error.</p>}

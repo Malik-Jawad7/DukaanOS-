@@ -313,7 +313,7 @@ export default function PaymentsReceivedPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Record Payment Received"
-        subtitle="Log money received from a customer (local demo state)"
+        subtitle="Record money received from a customer in this workspace"
         maxWidth="max-w-2xl"
       >
         <form onSubmit={handleSubmit} className="space-y-4">

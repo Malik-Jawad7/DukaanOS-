@@ -19,7 +19,7 @@ npm test
 npm run build
 ```
 
-`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set. `npm run seed:plans` creates four local test workspaces and writes passwords to `server/data/test-accounts.local.txt`. It refuses to run when `NODE_ENV=production`.
+`npm run dev` starts the API and Vite. `npm run seed:demo` creates one labelled sample workspace when `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` are set. `npm run seed:plans` creates four local sample workspaces (`is_demo`) and writes passwords to `server/data/test-accounts.local.txt`. It refuses to run when `NODE_ENV=production`. Neither command runs on server start, and neither writes into an existing workspace.
 
 ## Folder map
 
@@ -31,8 +31,9 @@ npm run build
 
 ## Key flows and business rules
 
-- Register, verify email, sign in. Unverified users cannot sign in.
-- No organization until a plan is chosen. Trial is once per email (`trial_claims`).
+- Pricing links open signup with `?plan=`. Registration stores that plan id on the signup draft after checking it against `subscription_plans`. Verification attaches that same plan to the new workspace. Trial becomes `trialing`. Starter, Growth, and Business stay `pending_payment` until the existing payment confirmation. Sign-in then opens checkout. No plan is substituted silently.
+- Starter ($30) is one location: sales, inventory, customers, expenses, basic reports. Growth ($60) adds POS, purchases, suppliers, payments, warehouses, transfers, and analytics, still one branch. Business ($100) adds branches, staff roles, audit, and the consolidated dashboard. The API rejects a module the active plan does not include.
+- Signup without a plan still opens a workspace and leaves it without a subscription. Trial is once per email (`trial_claims`).
 - Paid plans stay `pending` until test confirmation (`PAYMENTS_MODE=test` and the phrase `CONFIRM TEST PAYMENT`) or a signed webhook. The browser cannot mark a payment successful.
 - Expired, cancelled, and past-due workspaces can still be read. Writes return 403. Data is not deleted.
 - Every business query is filtered by the session organization id.
@@ -59,7 +60,10 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 ## Current WIP + next steps
 
 - Local API and RLS migration are in place. Supabase Auth is not connected.
-- Print uses the browser dialog on saved invoices, purchases, payments, expenses, ledgers, and reports. Sales returns, purchase returns, and a stock-movement screen are not built.
+- Print uses the browser dialog on saved invoices, purchases, payments, expenses, ledgers, and reports.
+- A sale return restores stock once. A purchase can wait for receiving. Repeating the return, the receipt, or the same Idempotency-Key does not move stock again.
+- SMTP sends verification and reset mail only when `SMTP_HOST` and `SMTP_FROM` are set. The API reports `delivered: false` when they are not.
+- Sign-in waits for `/api/session`. It does not send the browser to `/dashboard` without a verified user. A new workspace has no products, sales, or customers until that business adds them. Existing saved workspaces are left in the database.
 - The public Vercel site is still website-only until the Node API is deployed and `VITE_API_BASE` is set.
 - Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
 - Mail delivery is not connected.
@@ -72,6 +76,11 @@ SMTP names are reserved. The server does not send mail yet. Development shows th
 - 2026-12-08: Development plan accounts are seeded locally and kept out of git. Production checkout still requires server-side payment confirmation.
 - 2026-12-08: The Vercel site was a static frontend, so `/api/plans` returned 404 and the pricing page showed "Request failed." `api/gateway.js` serves the published catalogue for `/api/plans` and a JSON 503 for every other API route. Nested paths such as `/api/auth/register` are rewritten to that function. Workspace actions still need the Node API.
 - 2026-12-09: Production signup stays unavailable until the Node API is hosted with a disk. SQLite cannot persist on Vercel. The browser site must set `VITE_API_BASE` to that API origin. The API allows that origin through `APP_ORIGINS` and sets `SameSite=None; Secure` only for an https cross-site request.
+- 2026-12-09: Email verification is a one-time token stored as a hash. Opening the link saves `email_verified_at` and creates that user's workspace. The verify page no longer keeps the unverified message after success. Pricing and payment confirmation were left unchanged.
+- 2026-12-09: `/signin` only leaves the form when `destinationFor` returns a path for the checked session. Saved workspaces such as Ahmed Traders stay in SQLite; they are not seeded demo rows.
+- 2026-12-09: The running API stays the existing Node server. A second Express/Prisma app was not added. Postgres RLS SQL now includes returns and idempotency tables. Switching the live database to Postgres still needs a database URL and is not done.
+- 2026-12-10: The plan chosen at signup is stored on that workspace. Trial starts immediately. Starter, Growth, and Business stay unpaid until the existing payment confirmation. Module access uses `shared/plans.js` and is enforced on the API.
+- 2026-12-10: Checkout requires the session cookie set at sign-in. Verification does not create that session. Starter, Growth, and Business dashboards follow different feature sets.
 
 ## Production API
 

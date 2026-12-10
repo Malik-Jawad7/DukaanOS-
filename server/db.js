@@ -15,18 +15,30 @@ export function openDatabase(dbPath = defaultDbPath()) {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = ON');
   db.exec(schemaSql);
+  ensureColumn(db, 'purchases', 'stock_received', 'INTEGER NOT NULL DEFAULT 1');
   seedPlans(db);
   return db;
 }
 
+function ensureColumn(db, table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (columns.some((item) => item.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 function seedPlans(db) {
-  const row = db.prepare('SELECT COUNT(*) AS n FROM subscription_plans').get();
-  if (row.n > 0) return;
   const insert = db.prepare(`
-    INSERT INTO subscription_plans (
+    INSERT OR IGNORE INTO subscription_plans (
       id, name, price_cents, billing_interval, trial_days, audience, description,
       popular, highlights_json, features_json, limits_json, sort_order, active
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `);
+  // Prices already stored are left alone. Feature flags are the code catalogue.
+  const update = db.prepare(`
+    UPDATE subscription_plans SET
+      name = ?, billing_interval = ?, trial_days = ?, audience = ?, description = ?,
+      popular = ?, highlights_json = ?, features_json = ?, limits_json = ?, sort_order = ?
+    WHERE id = ?
   `);
   PLANS.forEach((plan, index) => {
     insert.run(
@@ -42,6 +54,19 @@ function seedPlans(db) {
       JSON.stringify(plan.features),
       JSON.stringify(plan.limits),
       index
+    );
+    update.run(
+      plan.name,
+      plan.interval,
+      plan.trialDays,
+      plan.audience,
+      plan.description,
+      plan.popular ? 1 : 0,
+      JSON.stringify(plan.highlights),
+      JSON.stringify(plan.features),
+      JSON.stringify(plan.limits),
+      index,
+      plan.id
     );
   });
 }

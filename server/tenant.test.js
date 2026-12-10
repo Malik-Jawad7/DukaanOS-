@@ -21,6 +21,7 @@ let dir;
 function client() {
   let cookie = '';
   return {
+    cookie: () => cookie,
     async send(pathname, { method = 'GET', body, raw, headers = {} } = {}) {
       const response = await fetch(`${base}${pathname}`, {
         method,
@@ -88,6 +89,271 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
   server.db.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('a verification link updates only that account and opens its own workspace', async () => {
+  const missing = await client().send('/api/auth/verify', { method: 'POST', body: {} });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.json.code, 'MISSING_TOKEN');
+  const invalid = await client().send('/api/auth/verify', { method: 'POST', body: { token: 'not-a-real-token' } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.code, 'INVALID_TOKEN');
+
+  const accounts = [
+    ['khalid.retail@shop.test', 'Khalid', 'Khalid Traders', 'Retail shop', 'Pakistan', 'PKR'],
+    ['userb.wholesale@shop.test', 'User B', 'B Wholesale', 'Wholesale', 'United Arab Emirates', 'AED'],
+    ['userc.restaurant@shop.test', 'User C', 'C Restaurant', 'Restaurant', 'United Kingdom', 'GBP'],
+    ['userd.supermarket@shop.test', 'User D', 'D Supermarket', 'Supermarket', 'United States', 'USD'],
+  ];
+  const sessions = [];
+  for (const [email, fullName, businessName, businessType, country, currency] of accounts) {
+    const guest = client();
+    const registered = await guest.send('/api/auth/register', {
+      method: 'POST',
+      body: { fullName, email, password: 'SafePass1', businessName, businessType, country },
+    });
+    assert.equal(registered.status, 201);
+    const early = await guest.send('/api/auth/login', { method: 'POST', body: { email, password: 'SafePass1' } });
+    assert.equal(early.status, 403);
+    assert.equal(early.json.code, 'EMAIL_UNVERIFIED');
+    sessions.push({ guest, email, businessName, businessType, country, currency, token: new URL(registered.json.devVerificationUrl).searchParams.get('token') });
+  }
+
+  const khalidBefore = server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
+  assert.equal(khalidBefore.email_verified_at, null);
+  const otherFirst = await sessions[1].guest.send('/api/auth/verify', { method: 'POST', body: { token: sessions[1].token } });
+  assert.equal(otherFirst.status, 200);
+  const khalidStill = server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
+  assert.equal(khalidStill.email_verified_at, null);
+
+  for (const account of sessions) {
+    const verified = await account.guest.send('/api/auth/verify', { method: 'POST', body: { token: account.token } });
+    assert.equal(verified.status, 200);
+    assert.equal(verified.json.verified, true);
+    assert.equal(verified.json.email, account.email);
+    const repeat = await account.guest.send('/api/auth/verify', { method: 'POST', body: { token: account.token } });
+    assert.equal(repeat.status, 200);
+    assert.equal(repeat.json.alreadyVerified, true);
+    const saved = server.db.prepare(`
+      SELECT u.email_verified_at AS verifiedAt, o.name, o.business_type AS businessType, o.country, o.currency,
+        (SELECT COUNT(*) FROM organization_members WHERE user_id = u.id) AS memberships,
+        (SELECT COUNT(*) FROM products WHERE organization_id = o.id) AS products
+      FROM users u
+      JOIN organization_members m ON m.user_id = u.id
+      JOIN organizations o ON o.id = m.organization_id
+      WHERE u.email = ?
+    `).get(account.email);
+    assert.ok(saved.verifiedAt);
+    assert.equal(saved.name, account.businessName);
+    assert.equal(saved.businessType, account.businessType);
+    assert.equal(saved.country, account.country);
+    assert.equal(saved.currency, account.currency);
+    assert.equal(saved.memberships, 1);
+    assert.equal(saved.products, 0);
+  }
+
+  const expiredGuest = client();
+  const expiredReg = await expiredGuest.send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Expired Owner',
+      email: 'expired-link@shop.test',
+      password: 'SafePass1',
+      businessName: 'Expired Shop',
+      businessType: 'Services',
+      country: 'Pakistan',
+    },
+  });
+  server.db.prepare(`
+    UPDATE email_tokens SET expires_at = '2000-01-01T00:00:00.000Z'
+    WHERE user_id = (SELECT id FROM users WHERE email = 'expired-link@shop.test') AND used_at IS NULL
+  `).run();
+  const expiredToken = new URL(expiredReg.json.devVerificationUrl).searchParams.get('token');
+  const expired = await expiredGuest.send('/api/auth/verify', { method: 'POST', body: { token: expiredToken } });
+  assert.equal(expired.status, 400);
+  assert.equal(expired.json.code, 'EXPIRED_TOKEN');
+  assert.equal(server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('expired-link@shop.test').email_verified_at, null);
+
+  const usedGuest = client();
+  const usedReg = await usedGuest.send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Used Owner',
+      email: 'used-link@shop.test',
+      password: 'SafePass1',
+      businessName: 'Used Shop',
+      businessType: 'Services',
+      country: 'Pakistan',
+    },
+  });
+  const usedToken = new URL(usedReg.json.devVerificationUrl).searchParams.get('token');
+  server.db.prepare(`
+    UPDATE email_tokens SET used_at = '2026-12-09T00:00:00.000Z'
+    WHERE user_id = (SELECT id FROM users WHERE email = 'used-link@shop.test') AND used_at IS NULL
+  `).run();
+  const used = await usedGuest.send('/api/auth/verify', { method: 'POST', body: { token: usedToken } });
+  assert.equal(used.status, 400);
+  assert.equal(used.json.code, 'USED_TOKEN');
+  assert.equal(server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('used-link@shop.test').email_verified_at, null);
+
+  const orgIds = new Set();
+  for (const account of sessions) {
+    const signed = await account.guest.send('/api/auth/login', {
+      method: 'POST',
+      body: { email: account.email, password: 'SafePass1' },
+    });
+    assert.equal(signed.status, 200);
+    assert.equal(signed.json.user.emailVerified, true);
+    assert.equal(signed.json.organization.name, account.businessName);
+    assert.equal(signed.json.organization.type, account.businessType);
+    orgIds.add(signed.json.organization.id);
+    const workspace = await account.guest.send('/api/workspace');
+    assert.equal(workspace.json.organization.name, account.businessName);
+    assert.equal(workspace.json.sales.length, 0);
+    await account.guest.send('/api/auth/logout', { method: 'POST' });
+    const closed = await account.guest.send('/api/workspace');
+    assert.equal(closed.status, 401);
+  }
+  assert.equal(orgIds.size, 4);
+});
+
+test('registering and verifying drops the previous browser session', async () => {
+  const existing = await verifiedUser('session-a@shop.test', 'Session A');
+  await existing.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  const before = await existing.send('/api/session');
+  assert.equal(before.json.organization.name, 'Session A');
+  const staleCookie = existing.cookie();
+  const userA = before.json.user.id;
+  const orgA = before.json.organization.id;
+
+  const registered = await existing.send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Session B',
+      email: 'session-b@shop.test',
+      password: 'SafePass1',
+      businessName: 'Session B Mart',
+      businessType: 'Restaurant',
+      country: 'Pakistan',
+    },
+  });
+  assert.equal(registered.status, 201);
+  const afterRegister = await existing.send('/api/session');
+  assert.equal(afterRegister.json.user, null);
+  const staleAfterRegister = await fetch(`${base}/api/workspace`, { headers: { cookie: staleCookie } });
+  assert.equal(staleAfterRegister.status, 401);
+
+  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
+  const verified = await existing.send('/api/auth/verify', { method: 'POST', body: { token } });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.json.email, 'session-b@shop.test');
+  assert.notEqual(verified.json.organizationId, orgA);
+  const afterVerify = await existing.send('/api/session');
+  assert.equal(afterVerify.json.user, null);
+
+  const loginB = await existing.send('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'session-b@shop.test', password: 'SafePass1' },
+  });
+  assert.equal(loginB.status, 200);
+  assert.equal(loginB.json.user.email, 'session-b@shop.test');
+  assert.notEqual(loginB.json.user.id, userA);
+  assert.equal(loginB.json.organization.name, 'Session B Mart');
+  assert.notEqual(loginB.json.organization.id, orgA);
+  const workspaceB = await existing.send('/api/workspace');
+  assert.equal(workspaceB.json.user.id, loginB.json.user.id);
+  assert.equal(workspaceB.json.organization.id, loginB.json.organization.id);
+  assert.equal(workspaceB.json.sales.length, 0);
+
+  await existing.send('/api/auth/logout', { method: 'POST' });
+  const loginA = await existing.send('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'session-a@shop.test', password: 'SafePass1' },
+  });
+  assert.equal(loginA.json.user.id, userA);
+  assert.equal(loginA.json.organization.id, orgA);
+  await existing.send('/api/auth/logout', { method: 'POST' });
+  const loginBAgain = await existing.send('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'session-b@shop.test', password: 'SafePass1' },
+  });
+  assert.equal(loginBAgain.json.organization.id, loginB.json.organization.id);
+  assert.equal(loginBAgain.json.organization.name, 'Session B Mart');
+});
+
+test('a signed-out browser cannot read a workspace and a new business starts empty', async () => {
+  const anonWorkspace = await fetch(`${base}/api/workspace`);
+  assert.equal(anonWorkspace.status, 401);
+  const anonSession = await fetch(`${base}/api/session`);
+  assert.equal((await anonSession.json()).user, null);
+
+  const unverified = client();
+  const registered = await unverified.send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Unverified Owner',
+      email: 'unverified-gate@shop.test',
+      password: 'SafePass1',
+      businessName: 'Unverified Mart',
+      businessType: 'Retail',
+      country: 'Pakistan',
+    },
+  });
+  assert.equal(registered.status, 201);
+  const blockedWorkspace = await unverified.send('/api/workspace');
+  assert.equal(blockedWorkspace.status, 401);
+  const blockedLogin = await unverified.send('/api/auth/login', {
+    method: 'POST',
+    body: { email: 'unverified-gate@shop.test', password: 'SafePass1' },
+  });
+  assert.equal(blockedLogin.status, 403);
+
+  const owner = await verifiedUser('empty-a@shop.test', 'Empty A');
+  await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  await owner.send('/api/onboarding', {
+    method: 'POST',
+    body: {
+      businessName: 'Empty A',
+      businessType: 'Retail',
+      country: 'Pakistan',
+      address: '1 Empty Road',
+      currency: 'PKR',
+      phone: '+92 300 3333333',
+      financialYear: 'July',
+      language: 'en',
+    },
+  });
+  const workspace = await owner.send('/api/workspace');
+  assert.equal(workspace.json.organization.name, 'Empty A');
+  assert.equal(workspace.json.sales.length, 0);
+  assert.equal(workspace.json.products.length, 0);
+  assert.equal(workspace.json.customers.length, 0);
+  const customer = await owner.send('/api/customers', { method: 'POST', body: { name: 'Only Empty A' } });
+  assert.equal(customer.status, 201);
+  await owner.send('/api/auth/logout', { method: 'POST' });
+  const afterLogout = await owner.send('/api/workspace');
+  assert.equal(afterLogout.status, 401);
+
+  const other = await verifiedUser('empty-b@shop.test', 'Empty B');
+  await other.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  await other.send('/api/onboarding', {
+    method: 'POST',
+    body: {
+      businessName: 'Empty B',
+      businessType: 'Wholesale',
+      country: 'Pakistan',
+      address: '2 Empty Road',
+      currency: 'PKR',
+      phone: '+92 300 4444444',
+      financialYear: 'January',
+      language: 'en',
+    },
+  });
+  const otherWorkspace = await other.send('/api/workspace');
+  assert.equal(otherWorkspace.json.organization.name, 'Empty B');
+  assert.equal(otherWorkspace.json.customers.some((row) => row.name === 'Only Empty A'), false);
+  const leaked = await other.send(`/api/customers/${customer.json.customer.id}`);
+  assert.equal(leaked.status, 404);
 });
 
 test('registration stores a password hash and isolates two workspaces', async () => {
@@ -380,6 +646,13 @@ test('postgres migration enables row level security for every tenant table', () 
     'payments',
     'payment_receipts',
     'business_settings',
+    'document_returns',
+    'idempotency_keys',
+    'warehouses',
+    'warehouse_stock',
+    'stock_transfers',
+    'branches',
+    'audit_events',
   ];
   for (const table of tables) {
     assert.match(sqlite, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`));
@@ -388,6 +661,310 @@ test('postgres migration enables row level security for every tenant table', () 
     assert.match(postgres, new RegExp(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`, 'i'));
   }
   assert.equal(postgres.includes('service_role'), false);
+});
+
+test('returns, receiving, and repeated requests do not duplicate stock', async () => {
+  const owner = await verifiedUser('returns@shop.test', 'Return Shop');
+  await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  await owner.send('/api/onboarding', {
+    method: 'POST',
+    body: {
+      businessName: 'Return Shop',
+      businessType: 'Retail',
+      country: 'Pakistan',
+      address: '4 Market Road',
+      currency: 'PKR',
+      phone: '+92 300 2222222',
+      financialYear: 'July',
+      language: 'en',
+    },
+  });
+  const product = await owner.send('/api/products', {
+    method: 'POST',
+    body: { name: 'Sugar', sku: 'SUGAR-1', sellingPrice: 80, purchasePrice: 50, stock: 5, minStock: 1 },
+  });
+  const productId = product.json.products[0].id;
+  const sale = await owner.send('/api/sales', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': 'sale-once' },
+    body: { items: [{ productId, qty: 2 }], status: 'Pending', paymentMethod: 'Cash' },
+  });
+  assert.equal(sale.status, 201);
+  const repeated = await owner.send('/api/sales', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': 'sale-once' },
+    body: { items: [{ productId, qty: 2 }], status: 'Pending', paymentMethod: 'Cash' },
+  });
+  assert.equal(repeated.status, 201);
+  assert.equal(repeated.json.sale.id, sale.json.sale.id);
+  assert.equal(repeated.json.products.find((item) => item.id === productId).stock, 3);
+  const returned = await owner.send(`/api/sales/${sale.json.sale.id}/return`, { method: 'POST', body: { reason: 'Customer changed mind' } });
+  assert.equal(returned.status, 200);
+  assert.equal(returned.json.sale.status, 'Returned');
+  assert.equal(returned.json.products.find((item) => item.id === productId).stock, 5);
+  const again = await owner.send(`/api/sales/${sale.json.sale.id}/return`, { method: 'POST', body: {} });
+  assert.equal(again.json.alreadyReturned, true);
+  assert.equal(again.json.products.find((item) => item.id === productId).stock, 5);
+  const other = await verifiedUser('other-returns@shop.test', 'Other Return Shop');
+  await other.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
+  const leaked = await other.send(`/api/sales/${sale.json.sale.id}/return`, { method: 'POST', body: {} });
+  assert.equal(leaked.status, 404);
+
+  const deferred = await owner.send('/api/purchases', {
+    method: 'POST',
+    body: { items: [{ productId, qty: 4, unitCost: 40 }], paymentStatus: 'Unpaid', receiveLater: true },
+  });
+  assert.equal(deferred.status, 201);
+  assert.equal(deferred.json.purchase.stockReceived, false);
+  assert.equal(deferred.json.products.find((item) => item.id === productId).stock, 5);
+  const received = await owner.send(`/api/purchases/${deferred.json.purchase.id}/receive`, { method: 'POST', body: {} });
+  assert.equal(received.json.products.find((item) => item.id === productId).stock, 9);
+  const receivedAgain = await owner.send(`/api/purchases/${deferred.json.purchase.id}/receive`, { method: 'POST', body: {} });
+  assert.equal(receivedAgain.json.alreadyReceived, true);
+  assert.equal(receivedAgain.json.products.find((item) => item.id === productId).stock, 9);
+  const purchaseReturn = await owner.send(`/api/purchases/${deferred.json.purchase.id}/return`, { method: 'POST', body: { reason: 'Damaged' } });
+  assert.equal(purchaseReturn.json.products.find((item) => item.id === productId).stock, 5);
+  const movements = await owner.send('/api/inventory/movements');
+  assert.equal(movements.status, 200);
+  assert.equal(movements.json.movements.some((row) => row.reason.includes(sale.json.sale.id)), true);
+});
+
+test('registration keeps the selected plan and does not activate a paid plan', async () => {
+  const invalid = await client().send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Bad Plan',
+      email: 'bad-plan@shop.test',
+      password: 'SafePass1',
+      businessName: 'Bad Plan Shop',
+      businessType: 'Retail shop',
+      country: 'Pakistan',
+      planId: 'enterprise',
+    },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.code, 'PLAN_NOT_FOUND');
+  assert.equal(server.db.prepare('SELECT id FROM users WHERE email = ?').get('bad-plan@shop.test'), undefined);
+
+  async function chosenPlan(email, planId, businessName) {
+    const guest = client();
+    const registered = await guest.send('/api/auth/register', {
+      method: 'POST',
+      body: {
+        fullName: businessName,
+        email,
+        password: 'SafePass1',
+        businessName,
+        businessType: 'Retail shop',
+        country: 'Pakistan',
+        planId,
+      },
+    });
+    assert.equal(registered.status, 201);
+    assert.equal(registered.json.planId, planId);
+    const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
+    const verified = await guest.send('/api/auth/verify', { method: 'POST', body: { token } });
+    assert.equal(verified.status, 200);
+    const signed = await guest.send('/api/auth/login', {
+      method: 'POST',
+      body: { email, password: 'SafePass1' },
+    });
+    assert.equal(signed.status, 200);
+    return { guest, signed };
+  }
+
+  const starter = await chosenPlan('plan-starter@shop.test', 'starter', 'Starter Shop');
+  assert.equal(starter.signed.json.subscription.planId, 'starter');
+  assert.equal(starter.signed.json.subscription.status, 'pending_payment');
+  assert.equal(starter.signed.json.accessMode, 'setup');
+  assert.equal(starter.signed.json.entitlements.sales, undefined);
+  assert.equal(starter.signed.json.planFeatures.sales, true);
+  assert.equal(starter.signed.json.planFeatures.purchases, false);
+  assert.equal(starter.signed.json.planFeatures.pos, false);
+  assert.equal(starter.signed.json.planFeatures.analytics, false);
+  assert.equal(starter.signed.json.planFeatures.staff, false);
+  const starterSale = await starter.guest.send('/api/sales', { method: 'POST', body: { items: [{ productId: 'x', qty: 1 }] } });
+  assert.equal(starterSale.status, 403);
+  assert.equal(starterSale.json.code, 'SUBSCRIPTION_INACTIVE');
+
+  const growth = await chosenPlan('plan-growth@shop.test', 'growth', 'Growth Shop');
+  assert.equal(growth.signed.json.subscription.planId, 'growth');
+  assert.equal(growth.signed.json.subscription.status, 'pending_payment');
+  assert.equal(growth.signed.json.planFeatures.analytics, true);
+  assert.equal(growth.signed.json.planFeatures.purchases, true);
+  assert.equal(growth.signed.json.planFeatures.warehouses, true);
+  assert.equal(growth.signed.json.planFeatures.multiLocation, false);
+  assert.equal(growth.signed.json.planFeatures.staff, false);
+  assert.notEqual(growth.signed.json.organization.id, starter.signed.json.organization.id);
+
+  const business = await chosenPlan('plan-business@shop.test', 'business', 'Business Shop');
+  assert.equal(business.signed.json.subscription.planId, 'business');
+  assert.equal(business.signed.json.planFeatures.staff, true);
+  assert.equal(business.signed.json.planFeatures.multiLocation, true);
+  assert.equal(business.signed.json.planFeatures.audit, true);
+  assert.equal(business.signed.json.planFeatures.consolidated, true);
+  assert.notEqual(business.signed.json.organization.id, growth.signed.json.organization.id);
+
+  const trial = await chosenPlan('plan-trial@shop.test', 'trial', 'Trial Shop');
+  assert.equal(trial.signed.json.subscription.planId, 'trial');
+  assert.equal(trial.signed.json.subscription.status, 'trialing');
+  assert.equal(trial.signed.json.accessMode, 'full');
+  assert.equal(trial.signed.json.entitlements.sales, true);
+  assert.equal(trial.signed.json.entitlements.suppliers, false);
+  const customer = await trial.guest.send('/api/customers', { method: 'POST', body: { name: 'Trial Only Customer' } });
+  assert.equal(customer.status, 201);
+  const supplier = await trial.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Not On Trial' } });
+  assert.equal(supplier.status, 403);
+  assert.equal(supplier.json.code, 'FEATURE_NOT_IN_PLAN');
+  const starterView = await starter.guest.send('/api/workspace');
+  assert.equal(starterView.json.customers.some((row) => row.name === 'Trial Only Customer'), false);
+  const stolen = await starter.guest.send(`/api/customers/${customer.json.customer.id}`);
+  assert.equal(stolen.status, 404);
+
+  const meddle = await growth.guest.send('/api/billing/change', {
+    method: 'POST',
+    body: { planId: 'starter', organizationId: starter.signed.json.organization.id },
+  });
+  assert.notEqual(meddle.status, 500);
+  const starterStill = server.db.prepare('SELECT plan_id, status FROM subscriptions WHERE organization_id = ?').get(starter.signed.json.organization.id);
+  assert.equal(starterStill.plan_id, 'starter');
+  assert.equal(starterStill.status, 'pending_payment');
+
+  const unsigned = await client().send('/api/billing/test-confirm', {
+    method: 'POST',
+    body: { acknowledgement: 'CONFIRM TEST PAYMENT' },
+  });
+  assert.equal(unsigned.status, 401);
+  assert.equal(unsigned.json.code, 'UNAUTHENTICATED');
+
+  async function activate(account) {
+    const billing = await account.guest.send('/api/billing');
+    assert.equal(billing.status, 200);
+    const current = await account.guest.send('/api/session');
+    const payment = billing.json.history.find((item) => item.status === 'pending' && item.planId === current.json.subscription.planId);
+    assert.ok(payment);
+    const confirmed = await account.guest.send('/api/billing/test-confirm', {
+      method: 'POST',
+      body: { paymentId: payment.id, acknowledgement: 'CONFIRM TEST PAYMENT' },
+    });
+    assert.equal(confirmed.status, 200);
+    const session = await account.guest.send('/api/session');
+    assert.equal(session.json.subscription.status, 'active');
+    assert.equal(session.json.subscription.planId, payment.planId);
+    return session;
+  }
+
+  const starterLive = await activate(starter);
+  assert.equal(starterLive.json.entitlements.expenses, true);
+  assert.equal(starterLive.json.entitlements.purchases, false);
+  assert.equal(starterLive.json.entitlements.pos, false);
+  const starterSupplier = await starter.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Blocked Supplier' } });
+  assert.equal(starterSupplier.status, 403);
+  assert.equal(starterSupplier.json.code, 'FEATURE_NOT_IN_PLAN');
+  const starterWarehouse = await starter.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Back room' } });
+  assert.equal(starterWarehouse.status, 403);
+
+  await growth.guest.send('/api/billing/change', { method: 'POST', body: { planId: 'growth' } });
+  const growthLive = await activate(growth);
+  assert.equal(growthLive.json.entitlements.purchases, true);
+  assert.equal(growthLive.json.entitlements.warehouses, true);
+  assert.equal(growthLive.json.entitlements.staff, false);
+  const growthSupplier = await growth.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Growth Supplier' } });
+  assert.equal(growthSupplier.status, 201);
+  const growthStaff = await growth.guest.send('/api/members', { method: 'POST', body: { email: 'plan-starter@shop.test', role: 'staff' } });
+  assert.equal(growthStaff.status, 403);
+  assert.equal(growthStaff.json.code, 'FEATURE_NOT_IN_PLAN');
+  const branchDenied = await growth.guest.send('/api/branches', { method: 'POST', body: { name: 'Second branch' } });
+  assert.equal(branchDenied.status, 403);
+
+  const businessLive = await activate(business);
+  assert.equal(businessLive.json.entitlements.audit, true);
+  assert.equal(businessLive.json.entitlements.multiLocation, true);
+  const branch = await business.guest.send('/api/branches', { method: 'POST', body: { name: 'Main branch', location: 'Lahore' } });
+  assert.equal(branch.status, 201);
+  const audit = await business.guest.send('/api/audit');
+  assert.equal(audit.status, 200);
+  assert.equal(audit.json.events.some((event) => event.action === 'branch.created'), true);
+  const otherAudit = await starter.guest.send('/api/audit');
+  assert.equal(otherAudit.status, 403);
+});
+
+test('session refresh revokes the previous cookie and health reports readiness', async () => {
+  const health = await fetch(`${base}/api/health/live`);
+  assert.equal(health.status, 200);
+  const ready = await fetch(`${base}/api/health/ready`);
+  assert.equal((await ready.json()).ok, true);
+  const guest = client();
+  const registered = await guest.send('/api/auth/register', {
+    method: 'POST',
+    body: {
+      fullName: 'Refresh User',
+      email: 'refresh@shop.test',
+      password: 'SafePass1',
+      businessName: 'Refresh Shop',
+      businessType: 'Retail',
+      country: 'Pakistan',
+    },
+  });
+  assert.equal(registered.json.emailDelivery.delivered, false);
+  assert.equal(registered.json.emailDelivery.code, 'SMTP_NOT_CONFIGURED');
+  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
+  await guest.send('/api/auth/verify-email', { method: 'POST', body: { token } });
+  const signedIn = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'refresh@shop.test', password: 'SafePass1' }),
+  });
+  const firstCookie = (signedIn.headers.get('set-cookie') || '').split(';')[0];
+  assert.equal(signedIn.status, 200);
+  const me = await fetch(`${base}/api/auth/me`, { headers: { cookie: firstCookie } });
+  assert.equal((await me.json()).user.email, 'refresh@shop.test');
+  const refreshed = await fetch(`${base}/api/auth/refresh`, { method: 'POST', headers: { cookie: firstCookie } });
+  const nextCookie = (refreshed.headers.get('set-cookie') || '').split(';')[0];
+  assert.equal(refreshed.status, 200);
+  assert.notEqual(nextCookie, firstCookie);
+  const stale = await fetch(`${base}/api/auth/me`, { headers: { cookie: firstCookie } });
+  assert.equal(stale.status, 401);
+  const current = await fetch(`${base}/api/auth/me`, { headers: { cookie: nextCookie } });
+  assert.equal(current.status, 200);
+});
+
+test('email is delivered only when the SMTP server accepts it', async () => {
+  const { createServer } = await import('node:net');
+  const { sendMail } = await import('./mail.js');
+  const smtp = createServer((socket) => {
+    socket.write('220 ready\r\n');
+    let collecting = false;
+    socket.on('data', (chunk) => {
+      const text = chunk.toString();
+      if (collecting) {
+        if (text.includes('\n.\r\n') || text.trim() === '.') {
+          collecting = false;
+          socket.write('250 accepted\r\n');
+        }
+        return;
+      }
+      if (text.startsWith('DATA')) {
+        collecting = true;
+        socket.write('354 go\r\n');
+        return;
+      }
+      socket.write('250 ok\r\n');
+    });
+  });
+  await new Promise((resolve) => smtp.listen(0, '127.0.0.1', resolve));
+  process.env.SMTP_HOST = '127.0.0.1';
+  process.env.SMTP_PORT = String(smtp.address().port);
+  process.env.SMTP_FROM = 'mail@dukaanos.test';
+  delete process.env.SMTP_USER;
+  const accepted = await sendMail({ to: 'person@shop.test', subject: 'Verify', text: 'Use the link once.' });
+  delete process.env.SMTP_HOST;
+  delete process.env.SMTP_FROM;
+  smtp.close();
+  assert.equal(accepted.delivered, true);
+  const missing = await sendMail({ to: 'person@shop.test', subject: 'Verify', text: 'no server' });
+  assert.equal(missing.delivered, false);
+  assert.equal(missing.code, 'SMTP_NOT_CONFIGURED');
 });
 
 test('cross-site browser origin receives CORS and a secure session cookie', async () => {

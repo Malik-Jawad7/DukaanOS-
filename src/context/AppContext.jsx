@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { CURRENCIES } from '../data/mockData';
 import { api } from '../lib/api';
 
@@ -53,6 +53,7 @@ export function AppProvider({ children }) {
   const [purchases, setPurchases] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [payments, setPayments] = useState([]);
+  const [movements, setMovements] = useState([]);
   const [reads, setReads] = useState({});
   const [userProfile, setUserProfile] = useState(profileFrom(null));
   const [appearance, setAppearanceState] = useState({
@@ -62,6 +63,7 @@ export function AppProvider({ children }) {
     showCurrencyCode: false,
   });
   const [toasts, setToasts] = useState([]);
+  const sessionEpoch = useRef(0);
 
   const pushToast = (title, description = '', tone = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -97,22 +99,49 @@ export function AppProvider({ children }) {
     setPurchases(workspace.purchases || []);
     setExpenses(workspace.expenses || []);
     setPayments(workspace.payments || []);
+    setMovements(workspace.movements || []);
     setAppearanceState(workspace.appearance || appearance);
     setUserProfile(profileFrom(workspace.user, workspace.membership));
     setWorkspaceReady(true);
   };
 
+  const clearWorkspace = () => {
+    setBusinesses([]);
+    setActiveBusiness(FALLBACK_BUSINESS);
+    setProducts([]);
+    setCustomers([]);
+    setSuppliers([]);
+    setSales([]);
+    setPurchases([]);
+    setExpenses([]);
+    setPayments([]);
+    setMovements([]);
+    setUserProfile(profileFrom(null));
+  };
+
   const refreshSession = async () => {
+    const epoch = ++sessionEpoch.current;
     const session = await api('/api/session');
-    if (!session.user) {
-      setAuth({ checked: true, user: null, payments: session.payments });
+    if (epoch !== sessionEpoch.current) return session;
+    if (!session.user || !session.user.emailVerified) {
+      clearWorkspace();
+      setAuth({ checked: true, user: session.user || null, payments: session.payments, error: null });
       setWorkspaceReady(true);
       return session;
     }
+    clearWorkspace();
+    setWorkspaceReady(false);
     setAuth({ checked: true, ...session, error: null });
     setUserProfile(profileFrom(session.user, session.membership));
     if (session.organization && session.accessMode !== 'blocked') {
       const workspace = await api('/api/workspace');
+      if (epoch !== sessionEpoch.current) return session;
+      if (workspace.user?.id !== session.user.id || workspace.organization?.id !== session.organization?.id) {
+        clearWorkspace();
+        setAuth({ checked: true, user: null, error: 'The workspace did not match this session.' });
+        setWorkspaceReady(true);
+        return { user: null };
+      }
       applyWorkspace(workspace);
     } else {
       setActiveBusiness(session.organization || FALLBACK_BUSINESS);
@@ -202,19 +231,11 @@ export function AppProvider({ children }) {
   };
 
   const signOut = async () => {
-    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    sessionEpoch.current += 1;
+    clearWorkspace();
     setAuth({ checked: true, user: null });
-    setBusinesses([]);
-    setActiveBusiness(FALLBACK_BUSINESS);
-    setProducts([]);
-    setCustomers([]);
-    setSuppliers([]);
-    setSales([]);
-    setPurchases([]);
-    setExpenses([]);
-    setPayments([]);
-    setUserProfile(profileFrom(null));
     setWorkspaceReady(true);
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
   };
 
   const setActiveBusinessId = async (organizationId) => {
@@ -233,6 +254,7 @@ export function AppProvider({ children }) {
       setSales((prev) => [data.sale, ...prev.filter((sale) => sale.id !== data.sale.id)]);
       setProducts(data.products);
       setCustomers(data.customers);
+      if (data.movements) setMovements(data.movements);
       pushToast('Sale invoice created', `${data.sale.id} for ${data.sale.customerName} recorded.`);
       return data.sale;
     } catch (error) {
@@ -245,10 +267,25 @@ export function AppProvider({ children }) {
       const data = await api(`/api/sales/${saleId}`, { method: 'PATCH', body: { status } });
       setSales((prev) => prev.map((sale) => (sale.id === saleId ? data.sale : sale)));
       if (data.customers) setCustomers(data.customers);
+      if (data.movements) setMovements(data.movements);
       pushToast('Invoice updated', `${saleId} marked as ${status}.`);
       return data.sale;
     } catch (error) {
       return fail(error, 'Could not update the invoice');
+    }
+  };
+
+  const returnSale = async (saleId, reason) => {
+    try {
+      const data = await api(`/api/sales/${saleId}/return`, { method: 'POST', body: { reason } });
+      setSales((prev) => prev.map((sale) => (sale.id === saleId ? data.sale : sale)));
+      setProducts(data.products);
+      setCustomers(data.customers);
+      if (data.movements) setMovements(data.movements);
+      pushToast(data.alreadyReturned ? 'Return already recorded' : 'Sale returned', `${saleId} stock was restored once.`);
+      return data.sale;
+    } catch (error) {
+      return fail(error, 'Could not return the sale');
     }
   };
 
@@ -258,10 +295,41 @@ export function AppProvider({ children }) {
       setPurchases((prev) => [data.purchase, ...prev]);
       setProducts(data.products);
       setSuppliers(data.suppliers);
-      pushToast('Purchase order recorded', `${data.purchase.id} added and stock updated.`);
+      if (data.movements) setMovements(data.movements);
+      pushToast(
+        'Purchase order recorded',
+        data.purchase.stockReceived ? `${data.purchase.id} added and stock updated.` : `${data.purchase.id} saved. Stock changes when the goods are received.`
+      );
       return data.purchase;
     } catch (error) {
       return fail(error, 'Could not save the purchase');
+    }
+  };
+
+  const receivePurchase = async (purchaseId) => {
+    try {
+      const data = await api(`/api/purchases/${purchaseId}/receive`, { method: 'POST', body: {} });
+      setPurchases((prev) => prev.map((row) => (row.id === purchaseId ? data.purchase : row)));
+      setProducts(data.products);
+      if (data.movements) setMovements(data.movements);
+      pushToast(data.alreadyReceived ? 'Goods already received' : 'Goods received', `${purchaseId} stock was updated once.`);
+      return data.purchase;
+    } catch (error) {
+      return fail(error, 'Could not receive the purchase');
+    }
+  };
+
+  const returnPurchase = async (purchaseId, reason) => {
+    try {
+      const data = await api(`/api/purchases/${purchaseId}/return`, { method: 'POST', body: { reason } });
+      setPurchases((prev) => prev.map((row) => (row.id === purchaseId ? data.purchase : row)));
+      setProducts(data.products);
+      if (data.suppliers) setSuppliers(data.suppliers);
+      if (data.movements) setMovements(data.movements);
+      pushToast(data.alreadyReturned ? 'Return already recorded' : 'Purchase returned', `${purchaseId} was returned once.`);
+      return data.purchase;
+    } catch (error) {
+      return fail(error, 'Could not return the purchase');
     }
   };
 
@@ -427,6 +495,7 @@ export function AppProvider({ children }) {
     refreshSession,
     signOut,
     entitlements: auth.entitlements || {},
+    planFeatures: auth.planFeatures || {},
     accessMode: auth.accessMode || 'none',
     subscription: auth.subscription || null,
     businesses,
@@ -442,6 +511,7 @@ export function AppProvider({ children }) {
     purchases,
     expenses,
     payments,
+    movements,
     notifications,
     markAllNotificationsRead,
     userProfile,
@@ -453,7 +523,10 @@ export function AppProvider({ children }) {
     dismissToast,
     addSale,
     updateSaleStatus,
+    returnSale,
     addPurchase,
+    receivePurchase,
+    returnPurchase,
     saveProduct,
     adjustStock,
     addCustomer,

@@ -73,8 +73,20 @@ export function CheckoutPage() {
   const payment = billing?.history?.find((item) => item.status === 'pending');
 
   useEffect(() => {
-    api('/api/billing').then(setBilling).catch((err) => setError(err.message));
-  }, []);
+    if (!auth.user?.id) return undefined;
+    let cancelled = false;
+    api('/api/billing')
+      .then((data) => {
+        if (!cancelled) setBilling(data);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err.code === 'UNAUTHENTICATED' ? 'Sign in required.' : err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.user?.id]);
 
   const confirm = async (event) => {
     event.preventDefault();
@@ -117,7 +129,10 @@ export function CheckoutPage() {
           </form>
         )}
         {error && !payment && <p className="mt-4 text-sm text-rose-600">{error}</p>}
-        <Link to="/plans" className="mt-4 inline-block text-sm text-slate-600">Choose a different plan</Link>
+        <div className="mt-4 flex gap-4 text-sm">
+          <Link to="/dashboard" className="text-slate-600">View this plan's dashboard</Link>
+          <Link to="/plans" className="text-slate-600">Choose a different plan</Link>
+        </div>
       </div>
     </div>
   );

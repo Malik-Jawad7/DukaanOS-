@@ -302,6 +302,30 @@ CREATE TABLE IF NOT EXISTS business_settings (
   updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS document_returns (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  kind TEXT NOT NULL CHECK (kind IN ('sale', 'purchase')),
+  source_id TEXT NOT NULL,
+  items_json TEXT NOT NULL,
+  amount REAL NOT NULL,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (organization_id, kind, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  idem_key TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, idem_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_adjustments_org ON inventory_adjustments(organization_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_returns_org ON document_returns(organization_id, source_id);
+
 CREATE TABLE IF NOT EXISTS contact_messages (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -321,5 +345,50 @@ CREATE INDEX IF NOT EXISTS idx_sales_org ON sales(organization_id);
 CREATE INDEX IF NOT EXISTS idx_purchases_org ON purchases(organization_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_org ON expenses(organization_id);
 CREATE INDEX IF NOT EXISTS idx_payments_org ON payments(organization_id);
+CREATE TABLE IF NOT EXISTS warehouses (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  name TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS warehouse_stock (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  warehouse_id TEXT NOT NULL REFERENCES warehouses(id),
+  product_id TEXT NOT NULL,
+  qty INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (warehouse_id, product_id)
+);
+
+CREATE TABLE IF NOT EXISTS stock_transfers (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  product_id TEXT NOT NULL,
+  from_warehouse_id TEXT NOT NULL,
+  to_warehouse_id TEXT NOT NULL,
+  qty INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS branches (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  name TEXT NOT NULL,
+  location TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  user_id TEXT,
+  action TEXT NOT NULL,
+  entity TEXT,
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_billing_org ON billing_payments(organization_id);

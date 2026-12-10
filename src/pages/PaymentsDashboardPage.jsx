@@ -369,7 +369,7 @@ export default function PaymentsDashboardPage() {
       >
         <div className="space-y-3">
           <p className="text-xs text-slate-600 leading-relaxed">
-            All payments in this release operate in <strong>local ledger mode</strong> using mock data. Live merchant transfers require approved merchant onboarding, official provider documentation, secure backend signing, and verified webhooks.
+            Payments on this screen are the signed-in workspace ledger. A reference or uploaded receipt does not verify a bank or wallet payment. Live merchant transfers need a configured provider and a signed webhook.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             {GATEWAY_PROVIDERS.map((gw) => (

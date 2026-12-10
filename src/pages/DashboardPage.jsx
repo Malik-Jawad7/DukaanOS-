@@ -34,7 +34,20 @@ import Button from '../components/ui/Button';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { activeBusiness, products, sales, purchases, expenses, payments, formatMoney } = useApp();
+  const { activeBusiness, products, sales, purchases, expenses, payments, customers, suppliers, formatMoney, entitlements, subscription, accessMode } = useApp();
+  const tier = subscription?.planId === 'business' ? 'business' : subscription?.planId === 'growth' ? 'growth' : subscription?.planId === 'trial' ? 'trial' : 'starter';
+  const overviewTitle = {
+    trial: 'Trial overview',
+    starter: 'Shop overview',
+    growth: 'Operations',
+    business: 'Business overview',
+  }[tier];
+  const overviewSubtitle = {
+    trial: `Basic sales and stock for ${activeBusiness.name}`,
+    starter: `Sales, products, customers, and expenses for ${activeBusiness.name}`,
+    growth: `Purchasing, payments, warehouses, and analytics for ${activeBusiness.name}`,
+    business: `Branches, staff, audit, and workspace performance for ${activeBusiness.name}`,
+  }[tier];
   const [dateRange, setDateRange] = useState('30D');
   const [customRange, setCustomRange] = useState({ from: '2026-11-01', to: '2026-12-07' });
 
@@ -108,8 +121,8 @@ export default function DashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Executive Overview"
-        subtitle={`Financial pulse & operations for ${activeBusiness.name}`}
+        title={overviewTitle}
+        subtitle={overviewSubtitle}
         actions={
           <>
             <DateRangeFilter
@@ -118,17 +131,39 @@ export default function DashboardPage() {
               customRange={customRange}
               onCustomChange={setCustomRange}
             />
-            <Button onClick={() => navigate('/sales', { state: { openNew: true } })}>
-              <Plus className="h-4 w-4" />
-              New Sale
-            </Button>
+            {entitlements?.sales && (
+              <Button onClick={() => navigate('/sales', { state: { openNew: true } })}>
+                <Plus className="h-4 w-4" />
+                New Sale
+              </Button>
+            )}
           </>
         }
       />
+      {activeBusiness.isDemo && (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          Sample workspace. These records belong only to this demonstration account. A new business starts empty.
+        </p>
+      )}
+      {subscription?.status === 'pending_payment' && (
+        <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          {subscription.planName} is saved for this workspace. Registration does not confirm payment, so its modules stay locked.
+        </p>
+      )}
+      {subscription?.status === 'trialing' && (
+        <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          Free trial{subscription.daysLeft != null ? `, ${subscription.daysLeft} days left` : ''}. Only the trial modules are open.
+        </p>
+      )}
+      {accessMode === 'readonly' && (
+        <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
+          This subscription is {subscription?.status || 'inactive'}. Saved records stay visible. New entries stay off until it is renewed.
+        </p>
+      )}
 
       {/* Quick Action Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <button
+        {entitlements?.sales && <button
           type="button"
           onClick={() => navigate('/sales', { state: { openNew: true } })}
           className="flex items-center justify-between gap-2 bg-white hover:bg-emerald-50/40 border border-slate-200 hover:border-emerald-300 rounded-xl px-4 py-3 text-left transition-colors cursor-pointer group"
@@ -143,9 +178,9 @@ export default function DashboardPage() {
             </div>
           </div>
           <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-600" />
-        </button>
+        </button>}
 
-        <button
+        {entitlements?.purchases && <button
           type="button"
           onClick={() => navigate('/purchases', { state: { openNew: true } })}
           className="flex items-center justify-between gap-2 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl px-4 py-3 text-left transition-colors cursor-pointer group"
@@ -160,9 +195,9 @@ export default function DashboardPage() {
             </div>
           </div>
           <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-slate-700" />
-        </button>
+        </button>}
 
-        <button
+        {entitlements?.inventory && <button
           type="button"
           onClick={() => navigate('/inventory', { state: { openNew: true } })}
           className="flex items-center justify-between gap-2 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl px-4 py-3 text-left transition-colors cursor-pointer group"
@@ -177,9 +212,9 @@ export default function DashboardPage() {
             </div>
           </div>
           <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-slate-700" />
-        </button>
+        </button>}
 
-        <button
+        {entitlements?.expenses && <button
           type="button"
           onClick={() => navigate('/expenses', { state: { openNew: true } })}
           className="flex items-center justify-between gap-2 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl px-4 py-3 text-left transition-colors cursor-pointer group"
@@ -194,7 +229,7 @@ export default function DashboardPage() {
             </div>
           </div>
           <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-amber-600" />
-        </button>
+        </button>}
       </div>
 
       {/* 6 Financial KPIs */}
@@ -208,32 +243,47 @@ export default function DashboardPage() {
           positive
           accent="emerald"
         />
-        <StatCard
-          label="Total Purchases"
-          value={formatMoney(metrics.totalPurchases)}
-          trend={`${activity.totals.purchaseCount} orders`}
-          trendLabel="In this range"
-          icon={ShoppingBag}
-          positive
-        />
-        <StatCard
-          label="Gross Profit"
-          value={formatMoney(metrics.grossProfit)}
-          trend={`${Math.round((metrics.grossProfit / Math.max(1, metrics.totalSales)) * 100)}% margin`}
-          trendLabel="Sales less COGS"
-          icon={CircleDollarSign}
-          positive={metrics.grossProfit >= 0}
-          accent="emerald"
-        />
-        <StatCard
-          label="Net Profit"
-          value={formatMoney(metrics.netProfit)}
-          trend={`${activity.totals.salesCount} invoices`}
-          trendLabel="After operating expenses"
-          icon={Landmark}
-          positive={metrics.netProfit >= 0}
-          accent="emerald"
-        />
+        {entitlements?.purchases ? (
+          <StatCard
+            label="Total Purchases"
+            value={formatMoney(metrics.totalPurchases)}
+            trend={`${activity.totals.purchaseCount} orders`}
+            trendLabel="In this range"
+            icon={ShoppingBag}
+            positive
+          />
+        ) : (
+          <StatCard
+            label="Products"
+            value={String(products.length)}
+            trend={`${customers.length} customers`}
+            trendLabel="This location"
+            icon={ShoppingBag}
+            positive
+          />
+        )}
+        {entitlements?.analytics && (
+          <StatCard
+            label="Gross Profit"
+            value={formatMoney(metrics.grossProfit)}
+            trend={`${Math.round((metrics.grossProfit / Math.max(1, metrics.totalSales)) * 100)}% margin`}
+            trendLabel="Sales less COGS"
+            icon={CircleDollarSign}
+            positive={metrics.grossProfit >= 0}
+            accent="emerald"
+          />
+        )}
+        {entitlements?.analytics && (
+          <StatCard
+            label="Net Profit"
+            value={formatMoney(metrics.netProfit)}
+            trend={`${activity.totals.salesCount} invoices`}
+            trendLabel="After operating expenses"
+            icon={Landmark}
+            positive={metrics.netProfit >= 0}
+            accent="emerald"
+          />
+        )}
         <StatCard
           label="Total Expenses"
           value={formatMoney(metrics.totalExpenses)}
@@ -243,22 +293,44 @@ export default function DashboardPage() {
           positive
           accent="amber"
         />
-        <StatCard
-          label="Cash Balance"
-          value={formatMoney(metrics.cashBalance)}
-          trend="Liquid"
-          trendLabel="Bank & POS registers"
-          icon={Banknote}
-          positive
-          accent="navy"
-        />
+        {entitlements?.payments && (
+          <StatCard
+            label="Cash Balance"
+            value={formatMoney(metrics.cashBalance)}
+            trend="Liquid"
+            trendLabel={entitlements?.pos ? 'Includes the point of sale' : 'Recorded payments'}
+            icon={Banknote}
+            positive
+            accent="navy"
+          />
+        )}
+        {tier === 'growth' && (
+          <StatCard
+            label="Suppliers"
+            value={String(suppliers.length)}
+            trend={`${lowStockProducts.length} low stock`}
+            trendLabel="Warehouse alerts"
+            icon={ShoppingBag}
+            positive={lowStockProducts.length === 0}
+          />
+        )}
+        {tier === 'business' && (
+          <StatCard
+            label="Workspace"
+            value={activeBusiness.location || 'All branches'}
+            trend="Consolidated"
+            trendLabel="Staff and audit are in the menu"
+            icon={Landmark}
+            positive
+          />
+        )}
       </div>
 
       {/* Main Chart + Low Stock Alerts */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <Card className="xl:col-span-2">
           <CardHeader
-            title="Sales vs. Purchases Performance"
+            title={entitlements?.purchases ? 'Sales vs. Purchases' : 'Sales'}
             subtitle={`Cashflow comparison across ${dateRange === 'CUSTOM' ? 'selected dates' : dateRange}`}
             action={
               <div className="flex items-center gap-4 text-xs">
@@ -313,13 +385,15 @@ export default function DashboardPage() {
                   strokeWidth={2.5}
                   fill="url(#salesFill)"
                 />
-                <Area
-                  type="monotone"
-                  dataKey="purchases"
-                  stroke="#1E293B"
-                  strokeWidth={2}
-                  fillOpacity={0}
-                />
+                {entitlements?.purchases && (
+                  <Area
+                    type="monotone"
+                    dataKey="purchases"
+                    stroke="#1E293B"
+                    strokeWidth={2}
+                    fillOpacity={0}
+                  />
+                )}
               </AreaChart>
             </ResponsiveContainer>
           </div>
@@ -331,9 +405,11 @@ export default function DashboardPage() {
             title="Low Stock Alerts"
             subtitle={`${lowStockProducts.length} SKUs need attention`}
             action={
-              <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
-                View All
-              </Button>
+              entitlements?.inventory ? (
+                <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
+                  View All
+                </Button>
+              ) : null
             }
           />
           <div className="space-y-3 flex-1">
@@ -374,14 +450,16 @@ export default function DashboardPage() {
               })
             )}
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="w-full mt-4"
-            onClick={() => navigate('/purchases', { state: { openNew: true } })}
-          >
-            Create Restock PO
-          </Button>
+          {entitlements?.purchases && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="w-full mt-4"
+              onClick={() => navigate('/purchases', { state: { openNew: true } })}
+            >
+              Create Restock PO
+            </Button>
+          )}
         </Card>
       </div>
 
@@ -392,12 +470,17 @@ export default function DashboardPage() {
             title="Recent Transactions"
             subtitle="Latest sales, supplier bills, and operating expenses"
             action={
-              <Button variant="ghost" size="sm" onClick={() => navigate('/sales')}>
-                Sales Ledger <ChevronRight className="h-3.5 w-3.5" />
-              </Button>
+              entitlements?.sales ? (
+                <Button variant="ghost" size="sm" onClick={() => navigate('/sales')}>
+                  Sales Ledger <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              ) : null
             }
           />
           <div className="divide-y divide-slate-100">
+            {recentTransactions.length === 0 && (
+              <p className="py-8 text-center text-sm text-slate-500">No sales, purchases, or expenses in this workspace yet.</p>
+            )}
             {recentTransactions.map((tx) => (
               <div
                 key={tx.id}
@@ -435,9 +518,11 @@ export default function DashboardPage() {
             title="Top Selling Products"
             subtitle="Ranked by gross revenue contribution"
             action={
-              <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
-                Inventory <ChevronRight className="h-3.5 w-3.5" />
-              </Button>
+              entitlements?.inventory ? (
+                <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
+                  Inventory <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              ) : null
             }
           />
           <div className="space-y-3.5">

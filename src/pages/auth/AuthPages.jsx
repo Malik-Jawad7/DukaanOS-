@@ -6,8 +6,9 @@ import Button from '../../components/ui/Button';
 import { api } from '../../lib/api';
 import { destinationFor } from '../../lib/session';
 import { useApp } from '../../context/AppContext';
+import { PLANS } from '../../../shared/plans.js';
 
-const TYPES = ['Retail shop', 'Grocery', 'Wholesale', 'Distribution', 'Electronics', 'Pharmacy', 'Restaurant', 'Services', 'Other'];
+const TYPES = ['Retail shop', 'Wholesale', 'Supermarket', 'Grocery', 'Restaurant', 'Pharmacy', 'Distribution', 'Electronics', 'Services', 'Other'];
 const COUNTRIES = ['Pakistan', 'United Arab Emirates', 'Saudi Arabia', 'United Kingdom', 'United States', 'Canada', 'Other'];
 
 function AuthShell({ title, subtitle, children, wide = false }) {
@@ -42,22 +43,43 @@ function FormNote({ tone = 'error', children }) {
 }
 
 export function SignInPage() {
-  const { auth, refreshSession } = useApp();
+  const { auth, refreshSession, signOut } = useApp();
   const navigate = useNavigate();
+  const location = useLocation();
+  const requireSignIn = Boolean(location.state?.requireSignIn);
   const [form, setForm] = useState({ email: '', password: '' });
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const next = destinationFor(auth);
-  if (auth.checked && next) return <Navigate to={next} replace />;
+  if (!auth.checked) {
+    return <AuthShell title="Sign in" subtitle="Checking whether this browser already has a session."><p className="text-sm text-slate-500">Checking your session…</p></AuthShell>;
+  }
+  if (auth.user && next && !requireSignIn) return <Navigate to={next} replace />;
 
   const onSubmit = async (event) => {
     event.preventDefault();
     setPending(true);
     setError('');
     try {
-      await api('/api/auth/login', { method: 'POST', body: form });
+      const view = await api('/api/auth/login', { method: 'POST', body: form });
+      const submitted = form.email.trim().toLowerCase();
+      if (!view.user || view.user.email !== submitted) {
+        await signOut();
+        setError('Sign-in did not match the email you entered.');
+        return;
+      }
       const session = await refreshSession();
-      navigate(destinationFor(session) || '/dashboard');
+      if (session.user?.id !== view.user.id || session.organization?.id !== view.organization?.id) {
+        await signOut();
+        setError('The workspace did not match this account.');
+        return;
+      }
+      const destination = destinationFor(session);
+      if (!destination) {
+        setError('Sign-in did not create a verified session.');
+        return;
+      }
+      navigate(destination);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -87,8 +109,12 @@ export function SignInPage() {
 
 export function SignUpPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const { signOut } = useApp();
+  const requestedPlan = params.get('plan') || '';
   const [form, setForm] = useState({
     fullName: '', email: '', password: '', confirm: '', businessName: '', businessType: 'Retail shop', country: 'Pakistan',
+    planId: PLANS.some((plan) => plan.id === requestedPlan) ? requestedPlan : '',
   });
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -100,10 +126,15 @@ export function SignUpPage() {
       setError('Password and confirmation do not match.');
       return;
     }
+    if (!PLANS.some((plan) => plan.id === form.planId)) {
+      setError('Choose the plan from the pricing page. A plan is not assigned automatically.');
+      return;
+    }
     setPending(true);
     setError('');
     try {
       const result = await api('/api/auth/register', { method: 'POST', body: form });
+      await signOut();
       navigate('/verify-email', { state: { email: result.email, devVerificationUrl: result.devVerificationUrl } });
     } catch (err) {
       setError(err.message);
@@ -122,6 +153,12 @@ export function SignUpPage() {
             <input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.password} onChange={set('password')} />
           </Field>
           <Field label="Confirm password" required><input type="password" required minLength={8} autoComplete="new-password" className={inputClass} value={form.confirm} onChange={set('confirm')} /></Field>
+          <Field label="Plan" required hint="This is the plan saved on the new workspace. Paid plans stay inactive until payment is confirmed.">
+            <select required className={inputClass} value={form.planId} onChange={set('planId')}>
+              <option value="">Choose a plan</option>
+              {PLANS.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · ${plan.priceUsd}{plan.trialDays ? ` / ${plan.trialDays} days` : '/month'}</option>)}
+            </select>
+          </Field>
           <Field label="Business name" required><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
           <Field label="Business type">
             <select className={inputClass} value={form.businessType} onChange={set('businessType')}>
@@ -146,20 +183,46 @@ export function SignUpPage() {
 
 export function VerifyEmailPage() {
   const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { signOut } = useApp();
   const location = useLocation();
   const locationState = location.state || {};
+  const token = params.get('token') || '';
+  const [status, setStatus] = useState(token ? 'checking' : 'missing');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [verifiedEmail, setVerifiedEmail] = useState('');
   const [email, setEmail] = useState(locationState.email || '');
   const [devUrl, setDevUrl] = useState(locationState.devVerificationUrl || '');
 
   useEffect(() => {
-    const token = params.get('token');
-    if (!token) return;
+    if (!token) return undefined;
+    let cancelled = false;
     api('/api/auth/verify', { method: 'POST', body: { token } })
-      .then(() => setMessage('Email verified. You can sign in.'))
-      .catch((err) => setError(err.message));
-  }, [params]);
+      .then(async (result) => {
+        if (cancelled) return;
+        await signOut();
+        if (cancelled) return;
+        setVerifiedEmail(result.email || '');
+        setStatus('verified');
+        setMessage('Email verified successfully.');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const code = err.code;
+        setStatus(code === 'EXPIRED_TOKEN' ? 'expired' : code === 'USED_TOKEN' ? 'used' : 'invalid');
+        setError(err.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (status !== 'verified') return undefined;
+    const timer = setTimeout(() => navigate('/signin', { replace: true, state: { requireSignIn: true } }), 2500);
+    return () => clearTimeout(timer);
+  }, [status, navigate]);
 
   const resend = async (event) => {
     event.preventDefault();
@@ -173,21 +236,38 @@ export function VerifyEmailPage() {
     }
   };
 
+  const subtitle = {
+    checking: 'Checking this verification link.',
+    verified: 'This account can now sign in.',
+    expired: 'This link has expired. Request another one for the same account.',
+    used: 'This link was already used. Sign in if the account is verified, or request a new link.',
+    invalid: 'This link does not match an account.',
+    missing: 'Open the link from your email, or request a new one.',
+  }[status];
+
   return (
-    <AuthShell title="Verify your email" subtitle="The account stays unverified until this step succeeds.">
-      {message && <p className="text-sm text-emerald-700">{message}</p>}
+    <AuthShell title={status === 'verified' ? 'Email verified successfully' : 'Verify your email'} subtitle={subtitle}>
+      {status === 'checking' && <p className="text-sm text-slate-500">Checking this verification link…</p>}
+      {status === 'verified' && (
+        <p className="text-sm text-emerald-700">
+          Email verified successfully{verifiedEmail ? ` for ${verifiedEmail}` : ''}. Taking you to sign in.
+        </p>
+      )}
+      {message && status !== 'verified' && <p className="text-sm text-emerald-700">{message}</p>}
       {error && <p className="text-sm text-rose-600">{error}</p>}
-      {devUrl && (
+      {devUrl && status === 'missing' && (
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
           <p className="font-semibold">Development only</p>
           <p className="mt-1">Email delivery is not configured, so the verification link is shown here. It is not sent in production.</p>
           <a className="mt-2 block break-all font-medium text-emerald-800" href={devUrl}>{devUrl}</a>
         </div>
       )}
-      <form onSubmit={resend} className="mt-4 space-y-4">
-        <Field label="Business email"><input type="email" required className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
-        <Button type="submit" variant="secondary">Resend link</Button>
-      </form>
+      {status !== 'checking' && status !== 'verified' && (
+        <form onSubmit={resend} className="mt-4 space-y-4">
+          <Field label="Business email"><input type="email" required className={inputClass} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+          <Button type="submit" variant="secondary">Resend link</Button>
+        </form>
+      )}
       <Link to="/signin" className="mt-4 inline-block text-sm font-semibold text-emerald-700">Go to sign in</Link>
     </AuthShell>
   );
