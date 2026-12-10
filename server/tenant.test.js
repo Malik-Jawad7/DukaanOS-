@@ -47,7 +47,7 @@ function client() {
 }
 
 async function verifiedUser(email, businessName) {
-  const guest = client();
+  const guest = await client();
   const registered = await guest.send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -81,7 +81,15 @@ async function verifiedUser(email, businessName) {
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'dukaanos-'));
-  server = await startServer({ dbPath: path.join(dir, 'test.sqlite'), port: 0 });
+  const previousDatabaseUrl = process.env.DATABASE_URL;
+  process.env.DATABASE_URL = 'postgres://invalid.example/should_not_connect';
+  try {
+    server = await startServer({ dbPath: path.join(dir, 'test.sqlite'), port: 0 });
+  } finally {
+    if (previousDatabaseUrl == null) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = previousDatabaseUrl;
+  }
+  assert.equal(server.db.driver, 'sqlite');
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
@@ -107,7 +115,7 @@ test('a verification link updates only that account and opens its own workspace'
   ];
   const sessions = [];
   for (const [email, fullName, businessName, businessType, country, currency] of accounts) {
-    const guest = client();
+    const guest = await client();
     const registered = await guest.send('/api/auth/register', {
       method: 'POST',
       body: { fullName, email, password: 'SafePass1', businessName, businessType, country },
@@ -119,11 +127,11 @@ test('a verification link updates only that account and opens its own workspace'
     sessions.push({ guest, email, businessName, businessType, country, currency, token: new URL(registered.json.devVerificationUrl).searchParams.get('token') });
   }
 
-  const khalidBefore = server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
+  const khalidBefore = await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
   assert.equal(khalidBefore.email_verified_at, null);
   const otherFirst = await sessions[1].guest.send('/api/auth/verify', { method: 'POST', body: { token: sessions[1].token } });
   assert.equal(otherFirst.status, 200);
-  const khalidStill = server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
+  const khalidStill = await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
   assert.equal(khalidStill.email_verified_at, null);
 
   for (const account of sessions) {
@@ -134,7 +142,7 @@ test('a verification link updates only that account and opens its own workspace'
     const repeat = await account.guest.send('/api/auth/verify', { method: 'POST', body: { token: account.token } });
     assert.equal(repeat.status, 200);
     assert.equal(repeat.json.alreadyVerified, true);
-    const saved = server.db.prepare(`
+    const saved = await server.db.prepare(`
       SELECT u.email_verified_at AS verifiedAt, o.name, o.business_type AS businessType, o.country, o.currency,
         (SELECT COUNT(*) FROM organization_members WHERE user_id = u.id) AS memberships,
         (SELECT COUNT(*) FROM products WHERE organization_id = o.id) AS products
@@ -152,7 +160,7 @@ test('a verification link updates only that account and opens its own workspace'
     assert.equal(saved.products, 0);
   }
 
-  const expiredGuest = client();
+  const expiredGuest = await client();
   const expiredReg = await expiredGuest.send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -164,7 +172,7 @@ test('a verification link updates only that account and opens its own workspace'
       country: 'Pakistan',
     },
   });
-  server.db.prepare(`
+  await server.db.prepare(`
     UPDATE email_tokens SET expires_at = '2000-01-01T00:00:00.000Z'
     WHERE user_id = (SELECT id FROM users WHERE email = 'expired-link@shop.test') AND used_at IS NULL
   `).run();
@@ -172,9 +180,9 @@ test('a verification link updates only that account and opens its own workspace'
   const expired = await expiredGuest.send('/api/auth/verify', { method: 'POST', body: { token: expiredToken } });
   assert.equal(expired.status, 400);
   assert.equal(expired.json.code, 'EXPIRED_TOKEN');
-  assert.equal(server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('expired-link@shop.test').email_verified_at, null);
+  assert.equal((await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('expired-link@shop.test')).email_verified_at, null);
 
-  const usedGuest = client();
+  const usedGuest = await client();
   const usedReg = await usedGuest.send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -187,14 +195,14 @@ test('a verification link updates only that account and opens its own workspace'
     },
   });
   const usedToken = new URL(usedReg.json.devVerificationUrl).searchParams.get('token');
-  server.db.prepare(`
+  await server.db.prepare(`
     UPDATE email_tokens SET used_at = '2026-12-09T00:00:00.000Z'
     WHERE user_id = (SELECT id FROM users WHERE email = 'used-link@shop.test') AND used_at IS NULL
   `).run();
   const used = await usedGuest.send('/api/auth/verify', { method: 'POST', body: { token: usedToken } });
   assert.equal(used.status, 400);
   assert.equal(used.json.code, 'USED_TOKEN');
-  assert.equal(server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('used-link@shop.test').email_verified_at, null);
+  assert.equal((await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('used-link@shop.test')).email_verified_at, null);
 
   const orgIds = new Set();
   for (const account of sessions) {
@@ -287,7 +295,7 @@ test('a signed-out browser cannot read a workspace and a new business starts emp
   const anonSession = await fetch(`${base}/api/session`);
   assert.equal((await anonSession.json()).user, null);
 
-  const unverified = client();
+  const unverified = await client();
   const registered = await unverified.send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -436,7 +444,7 @@ test('registration stores a password hash and isolates two workspaces', async ()
   });
   assert.equal(stolenSale.status, 400);
 
-  const hash = server.db.prepare('SELECT password_hash FROM users WHERE email = ?').get('a@shop.test').password_hash;
+  const hash = (await server.db.prepare('SELECT password_hash FROM users WHERE email = ?').get('a@shop.test')).password_hash;
   assert.equal(hash.startsWith('scrypt$'), true);
   assert.equal(hash.includes('SafePass1'), false);
 });
@@ -445,9 +453,9 @@ test('a second signup cannot claim another trial for the same email', async () =
   const again = await client().send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
   assert.equal(again.status, 401);
 
-  server.db.exec('PRAGMA foreign_keys = OFF');
-  server.db.prepare('DELETE FROM users WHERE email = ?').run('a@shop.test');
-  server.db.exec('PRAGMA foreign_keys = ON');
+  await server.db.exec('PRAGMA foreign_keys = OFF');
+  await server.db.prepare('DELETE FROM users WHERE email = ?').run('a@shop.test');
+  await server.db.exec('PRAGMA foreign_keys = ON');
 
   const owner = await verifiedUser('a@shop.test', 'Shop A Again');
   const trial = await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
@@ -515,9 +523,9 @@ test('paid plans stay inactive until test confirmation or a signed webhook', asy
   });
   assert.equal(duplicate.status, 200);
   assert.equal(duplicate.json.duplicate, true);
-  const events = server.db.prepare(
+  const events = (await server.db.prepare(
     'SELECT COUNT(*) AS n FROM subscription_events WHERE idempotency_key = ?'
-  ).get('webhook:evt_1').n;
+  ).get('webhook:evt_1')).n;
   assert.equal(events, 1);
 });
 
@@ -541,7 +549,7 @@ test('expired trials block new sales and keep the records', async () => {
     body: { name: 'Rice', sku: 'RICE-1', sellingPrice: 50, purchasePrice: 30, stock: 4, minStock: 1 },
   });
   const orgId = (await owner.send('/api/session')).json.organization.id;
-  server.db.prepare(`UPDATE subscriptions SET trial_end = ?, expires_at = ? WHERE organization_id = ?`).run(
+  await server.db.prepare(`UPDATE subscriptions SET trial_end = ?, expires_at = ? WHERE organization_id = ?`).run(
     '2020-01-01T00:00:00.000Z',
     '2020-01-01T00:00:00.000Z',
     orgId
@@ -744,10 +752,10 @@ test('registration keeps the selected plan and does not activate a paid plan', a
   });
   assert.equal(invalid.status, 400);
   assert.equal(invalid.json.code, 'PLAN_NOT_FOUND');
-  assert.equal(server.db.prepare('SELECT id FROM users WHERE email = ?').get('bad-plan@shop.test'), undefined);
+  assert.equal(await server.db.prepare('SELECT id FROM users WHERE email = ?').get('bad-plan@shop.test'), undefined);
 
   async function chosenPlan(email, planId, businessName) {
-    const guest = client();
+    const guest = await client();
     const registered = await guest.send('/api/auth/register', {
       method: 'POST',
       body: {
@@ -826,7 +834,7 @@ test('registration keeps the selected plan and does not activate a paid plan', a
     body: { planId: 'starter', organizationId: starter.signed.json.organization.id },
   });
   assert.notEqual(meddle.status, 500);
-  const starterStill = server.db.prepare('SELECT plan_id, status FROM subscriptions WHERE organization_id = ?').get(starter.signed.json.organization.id);
+  const starterStill = await server.db.prepare('SELECT plan_id, status FROM subscriptions WHERE organization_id = ?').get(starter.signed.json.organization.id);
   assert.equal(starterStill.plan_id, 'starter');
   assert.equal(starterStill.status, 'pending_payment');
 
@@ -894,7 +902,7 @@ test('session refresh revokes the previous cookie and health reports readiness',
   assert.equal(health.status, 200);
   const ready = await fetch(`${base}/api/health/ready`);
   assert.equal((await ready.json()).ok, true);
-  const guest = client();
+  const guest = await client();
   const registered = await guest.send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -983,7 +991,7 @@ test('cross-site browser origin receives CORS and a secure session cookie', asyn
   assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://dukaanos-six.vercel.app');
   const blocked = await fetch(`${base}/api/health`, { headers: { Origin: 'https://evil.example' } });
   assert.equal(blocked.status, 403);
-  const guest = client();
+  const guest = await client();
   const registered = await guest.send('/api/auth/register', {
     method: 'POST',
     headers: { Origin: 'https://dukaanos-six.vercel.app' },
@@ -1007,5 +1015,6 @@ test('cross-site browser origin receives CORS and a secure session cookie', asyn
   assert.equal(response.status, 200);
   assert.match(cookie, /SameSite=None/i);
   assert.match(cookie, /Secure/i);
+  assert.match(cookie, /Partitioned/i);
   delete process.env.APP_ORIGINS;
 });

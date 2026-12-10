@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Plus, Printer, Search, ShoppingBag, Trash2, CheckCircle2, Clock, FileText } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useApp, localToday } from '../context/AppContext';
 import { documentHtml, printDocument, recordedSplit } from '../lib/printDocument';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -13,20 +13,24 @@ import Modal from '../components/ui/Modal';
 
 export default function PurchasesPage() {
   const location = useLocation();
-  const { purchases, suppliers, products, addPurchase, receivePurchase, returnPurchase, formatMoney, activeBusiness } = useApp();
+  const { purchases, suppliers, products, addPurchase, addSupplier, receivePurchase, returnPurchase, formatMoney, activeBusiness } = useApp();
 
   const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [createOpen, setCreateOpen] = useState(Boolean(location.state?.openNew));
   const [selectedPO, setSelectedPO] = useState(null);
 
-  // Create PO form state
-  const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
+  const [supplierId, setSupplierId] = useState('');
+  const [newSupplierName, setNewSupplierName] = useState('');
   const [paymentStatus, setPaymentStatus] = useState('Paid');
   const [notes, setNotes] = useState('');
-  const [items, setItems] = useState([
-    { productId: products[0]?.id || '', qty: 20, unitCost: products[0]?.purchasePrice || 0 },
-  ]);
+  const [charges, setCharges] = useState(0);
+  const [receiveLater, setReceiveLater] = useState(false);
+  const [items, setItems] = useState([]);
+  const [productQuery, setProductQuery] = useState('');
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
     if (location.state?.openNew) {
@@ -34,20 +38,17 @@ export default function PurchasesPage() {
     }
   }, [location.state]);
 
-  useEffect(() => {
-    if (supplierId && suppliers.some((supplier) => supplier.id === supplierId)) return;
-    if (suppliers[0]) setSupplierId(suppliers[0].id);
-  }, [suppliers, supplierId]);
-
   const filteredPurchases = useMemo(() => {
     return purchases.filter((po) => {
       const q = search.trim().toLowerCase();
       const matchQ =
         !q || po.id.toLowerCase().includes(q) || po.supplierName.toLowerCase().includes(q);
       const matchStatus = statusFilter === 'All' || po.paymentStatus === statusFilter;
-      return matchQ && matchStatus;
+      const matchFrom = !fromDate || po.date >= fromDate;
+      const matchTo = !toDate || po.date <= toDate;
+      return matchQ && matchStatus && matchFrom && matchTo;
     });
-  }, [purchases, search, statusFilter]);
+  }, [purchases, search, statusFilter, fromDate, toDate]);
 
   const summary = useMemo(() => {
     const totalSpend = purchases.reduce((sum, p) => sum + p.totalCost, 0);
@@ -58,52 +59,77 @@ export default function PurchasesPage() {
     return { totalSpend, unpaidCount, unpaidSpend };
   }, [purchases]);
 
-  const draftTotalCost = items.reduce(
-    (sum, line) => sum + Math.max(1, Number(line.qty || 1)) * Number(line.unitCost || 0),
-    0
-  );
+  const goodsCost = items.reduce((sum, line) => sum + Math.max(0, Number(line.qty || 0)) * Number(line.unitCost || 0), 0);
+  const draftTotalCost = goodsCost + Math.max(0, Number(charges) || 0);
+  const productMatches = products
+    .filter((product) => {
+      const query = productQuery.trim().toLowerCase();
+      if (!query) return false;
+      return [product.name, product.sku, product.barcode].some((value) => String(value || '').toLowerCase().includes(query));
+    })
+    .slice(0, 8);
 
-  const handleAddLine = () => {
-    const prod = products.find((p) => !items.some((i) => i.productId === p.id)) || products[0];
-    if (!prod) return;
-    setItems((prev) => [
-      ...prev,
-      { productId: prod.id, qty: 10, unitCost: prod.purchasePrice },
-    ]);
+  const addProduct = (product) => {
+    setFormError('');
+    setItems((prev) => {
+      const existing = prev.find((line) => line.productId === product.id);
+      if (existing) return prev.map((line) => (line.productId === product.id ? { ...line, qty: line.qty + 1 } : line));
+      return [...prev, { productId: product.id, qty: 1, unitCost: product.purchasePrice }];
+    });
+    setProductQuery('');
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    const supplier = suppliers.find((s) => s.id === supplierId);
+    setFormError('');
     const resolvedItems = items
       .map((line) => {
         const prod = products.find((p) => p.id === line.productId);
         if (!prod) return null;
+        const qty = Math.floor(Number(line.qty));
         return {
           productId: prod.id,
           name: prod.name,
-          qty: Math.max(1, Number(line.qty || 1)),
-          unitCost: Number(line.unitCost || prod.purchasePrice),
+          qty: Number.isFinite(qty) && qty > 0 ? qty : 0,
+          unitCost: Number(line.unitCost ?? prod.purchasePrice),
         };
       })
-      .filter(Boolean);
+      .filter((line) => line && line.qty > 0);
 
-    if (resolvedItems.length === 0) return;
-
-    addPurchase({
-      supplierId,
-      supplierName: supplier?.name || 'Supplier',
+    if (resolvedItems.length === 0) {
+      setFormError('Add at least one product.');
+      return;
+    }
+    let nextSupplierId = supplierId;
+    let supplierName = suppliers.find((supplier) => supplier.id === supplierId)?.name || '';
+    if (!nextSupplierId && newSupplierName.trim()) {
+      const created = await addSupplier({ name: newSupplierName.trim() });
+      if (!created) return;
+      nextSupplierId = created.id;
+      supplierName = created.name;
+    }
+    if (!nextSupplierId) {
+      setFormError('Select a supplier or enter a new supplier name.');
+      return;
+    }
+    const saved = await addPurchase({
+      date: localToday(),
+      supplierId: nextSupplierId,
+      supplierName,
       items: resolvedItems,
-      totalCost: resolvedItems.reduce((s, i) => s + i.qty * i.unitCost, 0),
+      charges: Math.max(0, Number(charges) || 0),
       paymentStatus,
       notes,
+      receiveLater,
     });
-
+    if (!saved) return;
     setCreateOpen(false);
     setNotes('');
-    setItems([
-      { productId: products[0]?.id || '', qty: 20, unitCost: products[0]?.purchasePrice || 0 },
-    ]);
+    setCharges(0);
+    setReceiveLater(false);
+    setItems([]);
+    setNewSupplierName('');
+    setSupplierId('');
   };
 
   const columns = [
@@ -208,6 +234,8 @@ export default function PurchasesPage() {
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
             />
           </div>
+          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} aria-label="From date" className="h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 bg-white" />
+          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} aria-label="To date" className="h-9 px-3 rounded-lg border border-slate-200 text-xs text-slate-700 bg-white" />
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -244,13 +272,22 @@ export default function PurchasesPage() {
                 onChange={(e) => setSupplierId(e.target.value)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:border-emerald-500"
               >
-                {suppliers.length === 0 && <option value="">No suppliers yet</option>}
+                <option value="">Select a supplier</option>
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name} ({s.paymentTerms})
                   </option>
                 ))}
               </select>
+              {!supplierId && (
+                <input
+                  type="text"
+                  value={newSupplierName}
+                  onChange={(e) => setNewSupplierName(e.target.value)}
+                  placeholder="Or type a new supplier name"
+                  className="mt-2 w-full h-9 px-3 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Payment Status</label>
@@ -267,15 +304,26 @@ export default function PurchasesPage() {
           </div>
 
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Purchase Items
-              </span>
-              <Button variant="secondary" size="sm" onClick={handleAddLine}>
-                <Plus className="h-3.5 w-3.5" />
-                Add Product
-              </Button>
-            </div>
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">Purchase items</span>
+            <input
+              type="search"
+              value={productQuery}
+              onChange={(e) => setProductQuery(e.target.value)}
+              placeholder="Search products to add"
+              className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm focus:outline-none focus:border-emerald-500"
+            />
+            {productQuery.trim() && (
+              <div className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100">
+                {productMatches.length === 0 && <p className="px-3 py-2 text-xs text-slate-500">No matching products in this workspace.</p>}
+                {productMatches.map((product) => (
+                  <button key={product.id} type="button" onClick={() => addProduct(product)} className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-slate-50">
+                    <span className="font-medium text-slate-900">{product.name}</span>
+                    <span className="text-xs text-slate-500">{formatMoney(product.purchasePrice)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {items.length === 0 && <p className="text-sm text-slate-500">No products on this purchase yet.</p>}
 
             {items.map((line, index) => (
               <div
@@ -341,9 +389,8 @@ export default function PurchasesPage() {
                 <div className="col-span-1 text-right">
                   <button
                     type="button"
-                    disabled={items.length === 1}
                     onClick={() => setItems((prev) => prev.filter((_, idx) => idx !== index))}
-                    className="p-1.5 rounded text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                    className="p-1.5 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -353,15 +400,25 @@ export default function PurchasesPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Receiving Notes
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Extra charges</label>
+              <input
+                type="number"
+                min={0}
+                value={charges}
+                onChange={(e) => setCharges(Math.max(0, Number(e.target.value)))}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm tabular-nums focus:outline-none focus:border-emerald-500"
+              />
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input type="checkbox" checked={receiveLater} onChange={(e) => setReceiveLater(e.target.checked)} />
+                Receive stock later. Stock increases only when goods are received.
               </label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Receiving notes</label>
               <input
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Warehouse bay, delivery terms, or batch note..."
+                placeholder="Delivery note or batch"
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -373,6 +430,7 @@ export default function PurchasesPage() {
             </div>
           </div>
 
+          {formError && <p className="text-sm text-rose-600">{formError}</p>}
           <div className="flex justify-end gap-2.5">
             <Button variant="secondary" onClick={() => setCreateOpen(false)}>
               Cancel
@@ -461,8 +519,11 @@ export default function PurchasesPage() {
                 onClick={() => {
                   const supplier = suppliers.find((item) => item.id === selectedPO.supplierId);
                   const recorded = recordedSplit(selectedPO.totalCost, selectedPO.paymentStatus === 'Unpaid' ? 'Pending' : selectedPO.paymentStatus);
+                  const goods = selectedPO.items.reduce((sum, item) => sum + item.qty * item.unitCost, 0);
+                  const extra = Math.max(0, selectedPO.totalCost - goods);
                   printDocument({
                     title: `Purchase ${selectedPO.id}`,
+                    paper: 'a4',
                     html: documentHtml({
                       business: activeBusiness,
                       title: `Purchase order ${selectedPO.id}`,
@@ -471,7 +532,7 @@ export default function PurchasesPage() {
                         ['Supplier', selectedPO.supplierName],
                         ['Payment status', selectedPO.paymentStatus],
                         ['Supplier payable', supplier ? formatMoney(supplier.outstandingPayable) : ''],
-                        ['Receiving', 'Stock was added when this purchase was saved'],
+                        ['Receiving', selectedPO.stockReceived ? 'Stock was added once for this purchase' : 'Stock is waiting to be received'],
                       ],
                       columns: [
                         { label: 'Product' },
@@ -481,7 +542,8 @@ export default function PurchasesPage() {
                       ],
                       rows: selectedPO.items.map((item) => [item.name, item.qty, formatMoney(item.unitCost), formatMoney(item.qty * item.unitCost)]),
                       totals: [
-                        ['Total purchase', formatMoney(selectedPO.totalCost)],
+                        ...(extra > 0 ? [['Extra charges', formatMoney(extra)]] : []),
+                        ['Grand total', formatMoney(selectedPO.totalCost)],
                         ['Amount recorded as paid', formatMoney(recorded.paid)],
                         ['Remaining on this order', formatMoney(recorded.balance)],
                       ],

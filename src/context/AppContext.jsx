@@ -23,6 +23,11 @@ const FALLBACK_BUSINESS = {
   onboardingCompleted: false,
 };
 
+export function localToday() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 export function calcSaleTotals(sale) {
   const subtotal = (sale.items || []).reduce((sum, item) => sum + item.qty * item.unitPrice, 0);
   const discount = Number(sale.discount || 0);

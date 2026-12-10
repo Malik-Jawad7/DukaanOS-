@@ -6,46 +6,44 @@ import Badge from './Badge';
 import Button from './Button';
 
 export default function InvoicePreview({ sale, onMarkPaid, onReturn }) {
-  const { activeBusiness, customers, products, formatMoney } = useApp();
+  const { activeBusiness, formatMoney } = useApp();
   if (!sale) return null;
 
   const { subtotal, discount, taxAmount, total } = calcSaleTotals(sale);
   const recorded = recordedSplit(total, sale.status);
-  const customer = customers.find((item) => item.id === sale.customerId);
 
-  const printInvoice = () => {
+  const when = sale.createdAt ? new Date(sale.createdAt).toLocaleString() : sale.date;
+  const printInvoice = (paper = 'a4') => {
+    const receipt = paper !== 'a4';
     printDocument({
-      title: `Invoice ${sale.id}`,
+      title: `${receipt ? 'Receipt' : 'Invoice'} ${sale.id}`,
+      paper,
       html: documentHtml({
         business: activeBusiness,
-        title: `Sales invoice ${sale.id}`,
+        title: `${receipt ? 'Receipt' : 'Invoice'} ${sale.id}`,
         meta: [
-          ['Invoice date', sale.date],
+          ['Invoice', sale.id],
+          ['Date and time', when],
           ['Customer', sale.customerName],
           ['Payment method', sale.paymentMethod],
-          ['Payment status', sale.status],
-          ['Customer outstanding', customer ? formatMoney(customer.outstandingBalance) : ''],
+          ['Status', sale.status],
         ],
         columns: [
           { label: 'Product' },
-          { label: 'SKU' },
           { label: 'Qty', right: true },
-          { label: 'Unit price', right: true },
+          { label: 'Price', right: true },
           { label: 'Amount', right: true },
         ],
-        rows: (sale.items || []).map((item) => {
-          const product = products.find((entry) => entry.id === item.productId);
-          return [item.name, product?.sku || product?.barcode || '', item.qty, formatMoney(item.unitPrice), formatMoney(item.qty * item.unitPrice)];
-        }),
+        rows: (sale.items || []).map((item) => [item.name, item.qty, formatMoney(item.unitPrice), formatMoney(item.qty * item.unitPrice)]),
         totals: [
           ['Subtotal', formatMoney(subtotal)],
           ['Discount', formatMoney(discount)],
           [`Tax (${sale.taxRate || 0}%)`, formatMoney(taxAmount)],
           ['Grand total', formatMoney(total)],
-          ['Amount recorded as paid', formatMoney(recorded.paid)],
-          ['Remaining on this invoice', formatMoney(recorded.balance)],
+          ['Paid amount', formatMoney(recorded.paid)],
+          ['Remaining balance', formatMoney(recorded.balance)],
         ],
-        note: 'Paid and remaining amounts follow the invoice status saved on this sale. A receipt upload does not verify the payment.',
+        note: 'Thank you for your business. Choose the printer in the system print dialog. Save as PDF is available there.',
       }),
     });
   };
@@ -61,11 +59,12 @@ export default function InvoicePreview({ sale, onMarkPaid, onReturn }) {
             </p>
             <h3 className="text-lg font-bold text-slate-900 mt-0.5">{activeBusiness.name}</h3>
             <p className="text-xs text-slate-500">{activeBusiness.address}</p>
-            <p className="text-xs text-slate-500">Tax ID: {activeBusiness.taxId}</p>
+            <p className="text-xs text-slate-500">{[activeBusiness.phone, activeBusiness.email].filter(Boolean).join(' · ')}</p>
+            {activeBusiness.taxId ? <p className="text-xs text-slate-500">Tax ID: {activeBusiness.taxId}</p> : null}
           </div>
           <div className="sm:text-right">
             <p className="text-sm font-bold text-slate-900 tabular-nums">{sale.id}</p>
-            <p className="text-xs text-slate-500 mt-0.5">Issued: {sale.date}</p>
+            <p className="text-xs text-slate-500 mt-0.5">{when}</p>
             <div className="mt-2">
               <Badge dot>{sale.status}</Badge>
             </div>
@@ -132,22 +131,34 @@ export default function InvoicePreview({ sale, onMarkPaid, onReturn }) {
               <span className="tabular-nums">{formatMoney(taxAmount)}</span>
             </div>
             <div className="flex justify-between text-sm font-bold text-slate-900 pt-2 border-t border-slate-200">
-              <span>Total</span>
+              <span>Grand total</span>
               <span className="tabular-nums text-emerald-700">{formatMoney(total)}</span>
+            </div>
+            <div className="flex justify-between text-slate-600">
+              <span>Paid</span>
+              <span className="tabular-nums">{formatMoney(recorded.paid)}</span>
+            </div>
+            <div className="flex justify-between text-slate-900 font-semibold">
+              <span>Remaining</span>
+              <span className="tabular-nums">{formatMoney(recorded.balance)}</span>
             </div>
           </div>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={printInvoice}
-        >
-          <Printer className="h-3.5 w-3.5" />
-          Print / Save PDF
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" size="sm" onClick={() => printInvoice('80mm')}>
+            <Printer className="h-3.5 w-3.5" />
+            Receipt 80mm
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => printInvoice('58mm')}>
+            Receipt 58mm
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => printInvoice('a4')}>
+            Invoice A4
+          </Button>
+        </div>
         {sale.status !== 'Paid' && sale.status !== 'Returned' && onMarkPaid && (
           <Button size="sm" onClick={() => onMarkPaid(sale.id)}>
             <CheckCircle2 className="h-3.5 w-3.5" />

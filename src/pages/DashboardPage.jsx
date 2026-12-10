@@ -23,7 +23,7 @@ import {
   ArrowUpRight,
   ChevronRight,
 } from 'lucide-react';
-import { useApp, calcSaleTotals } from '../context/AppContext';
+import { useApp, calcSaleTotals, localToday } from '../context/AppContext';
 import { buildActivitySeries } from '../lib/series';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -49,7 +49,12 @@ export default function DashboardPage() {
     business: `Branches, staff, audit, and workspace performance for ${activeBusiness.name}`,
   }[tier];
   const [dateRange, setDateRange] = useState('30D');
-  const [customRange, setCustomRange] = useState({ from: '2026-11-01', to: '2026-12-07' });
+  const [customRange, setCustomRange] = useState(() => {
+    const start = new Date();
+    start.setDate(start.getDate() - 30);
+    const from = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+    return { from, to: localToday() };
+  });
 
   const activity = useMemo(
     () => buildActivitySeries(sales, purchases, expenses, dateRange, customRange, products),
@@ -57,8 +62,24 @@ export default function DashboardPage() {
   );
   const chartData = activity.points;
 
-  const metrics = useMemo(() => {
-    const { sales: totalSales, purchases: totalPurchases, expenses: totalExpenses, cogs } = activity.totals;
+  const today = localToday();
+  const todayBook = useMemo(() => {
+    const settled = (total, status) => {
+      if (status === 'Paid') return Number(total) || 0;
+      if (status === 'Partial') return (Number(total) || 0) - Math.round((Number(total) || 0) * 0.5);
+      return 0;
+    };
+    const todaySales = sales.filter((sale) => sale.date === today && sale.status !== 'Returned');
+    const todayPurchases = purchases.filter((purchase) => purchase.date === today && purchase.paymentStatus !== 'Returned');
+    const saleCash = sales.reduce((sum, sale) => {
+      if (sale.status === 'Returned' || /^credit\b/i.test(sale.paymentMethod || '')) return sum;
+      return sum + settled(calcSaleTotals(sale).total, sale.status);
+    }, 0);
+    const purchaseCash = purchases.reduce((sum, purchase) => {
+      if (purchase.paymentStatus === 'Returned') return sum;
+      const status = purchase.paymentStatus === 'Unpaid' ? 'Pending' : purchase.paymentStatus;
+      return sum + settled(purchase.totalCost, status);
+    }, 0);
     const inflow = payments
       .filter((payment) => payment.direction === 'received' && payment.status === 'Completed')
       .reduce((sum, payment) => sum + payment.amountReceived, 0);
@@ -66,14 +87,28 @@ export default function DashboardPage() {
       .filter((payment) => payment.direction === 'sent' && payment.status === 'Completed')
       .reduce((sum, payment) => sum + payment.amountPaid, 0);
     return {
+      salesTotal: todaySales.reduce((sum, sale) => sum + calcSaleTotals(sale).total, 0),
+      salesCount: todaySales.length,
+      purchasesTotal: todayPurchases.reduce((sum, purchase) => sum + Number(purchase.totalCost || 0), 0),
+      purchasesCount: todayPurchases.length,
+      productCount: products.length,
+      lowStock: products.filter((product) => product.stock <= product.minStock).length,
+      receivables: customers.reduce((sum, customer) => sum + Number(customer.outstandingBalance || 0), 0),
+      payables: suppliers.reduce((sum, supplier) => sum + Number(supplier.outstandingPayable || 0), 0),
+      cash: Number(activeBusiness.cashBalance || 0) + inflow - outflow + saleCash - purchaseCash,
+    };
+  }, [sales, purchases, payments, products, customers, suppliers, activeBusiness, today]);
+
+  const metrics = useMemo(() => {
+    const { sales: totalSales, purchases: totalPurchases, expenses: totalExpenses, cogs } = activity.totals;
+    return {
       totalSales,
       totalPurchases,
       grossProfit: totalSales - cogs,
       netProfit: totalSales - cogs - totalExpenses,
       totalExpenses,
-      cashBalance: Number(activeBusiness.cashBalance || 0) + inflow - outflow,
     };
-  }, [activity, payments, activeBusiness]);
+  }, [activity]);
 
   const topProducts = useMemo(() => {
     return [...products]
@@ -232,6 +267,59 @@ export default function DashboardPage() {
         </button>}
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          label="Sales today"
+          value={formatMoney(todayBook.salesTotal)}
+          trend={todayBook.salesCount ? `${todayBook.salesCount} invoices` : 'No sales recorded today'}
+          trendLabel={today}
+          icon={Banknote}
+          positive
+          accent="emerald"
+        />
+        <StatCard
+          label="Purchases today"
+          value={formatMoney(todayBook.purchasesTotal)}
+          trend={todayBook.purchasesCount ? `${todayBook.purchasesCount} bills` : 'No purchases recorded today'}
+          trendLabel={today}
+          icon={ShoppingBag}
+          positive
+        />
+        <StatCard
+          label="Products"
+          value={String(todayBook.productCount)}
+          trend={todayBook.lowStock ? `${todayBook.lowStock} low stock` : 'No low-stock products'}
+          trendLabel="This workspace"
+          icon={AlertTriangle}
+          positive={todayBook.lowStock === 0}
+          accent={todayBook.lowStock ? 'amber' : 'neutral'}
+        />
+        <StatCard
+          label="Cash balance"
+          value={formatMoney(todayBook.cash)}
+          trend="Opening cash, paid sales, and completed payments"
+          trendLabel="This workspace"
+          icon={Wallet}
+          positive
+        />
+        <StatCard
+          label="Customer receivables"
+          value={formatMoney(todayBook.receivables)}
+          trend={todayBook.receivables ? 'Still owed by customers' : 'Nothing outstanding'}
+          trendLabel="This workspace"
+          icon={Receipt}
+          positive={todayBook.receivables === 0}
+        />
+        <StatCard
+          label="Supplier payables"
+          value={formatMoney(todayBook.payables)}
+          trend={todayBook.payables ? 'Still owed to suppliers' : 'Nothing outstanding'}
+          trendLabel="This workspace"
+          icon={Landmark}
+          positive={todayBook.payables === 0}
+        />
+      </div>
+
       {/* 6 Financial KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
         <StatCard
@@ -293,17 +381,6 @@ export default function DashboardPage() {
           positive
           accent="amber"
         />
-        {entitlements?.payments && (
-          <StatCard
-            label="Cash Balance"
-            value={formatMoney(metrics.cashBalance)}
-            trend="Liquid"
-            trendLabel={entitlements?.pos ? 'Includes the point of sale' : 'Recorded payments'}
-            icon={Banknote}
-            positive
-            accent="navy"
-          />
-        )}
         {tier === 'growth' && (
           <StatCard
             label="Suppliers"
@@ -479,7 +556,7 @@ export default function DashboardPage() {
           />
           <div className="divide-y divide-slate-100">
             {recentTransactions.length === 0 && (
-              <p className="py-8 text-center text-sm text-slate-500">No sales, purchases, or expenses in this workspace yet.</p>
+              <p className="py-8 text-center text-sm text-slate-500">No sales or purchases recorded in this workspace yet.</p>
             )}
             {recentTransactions.map((tx) => (
               <div

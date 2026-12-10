@@ -91,7 +91,8 @@ function readCookie(req, name) {
 function setSessionCookie(res, token, req) {
   const maxAge = token ? 14 * 24 * 3600 : 0;
   // A browser on the Vercel site calling an API on another host will not store a Lax cookie.
-  // SameSite=None requires Secure, so it is used only for an https cross-site origin.
+  // SameSite=None requires Secure. Partitioned keeps that cookie tied to the
+  // Vercel site after browsers block unpartitioned cross-site cookies.
   let crossSite = false;
   try {
     const originHost = new URL(req?.headers?.origin || '').host;
@@ -100,7 +101,9 @@ function setSessionCookie(res, token, req) {
   } catch {
     crossSite = false;
   }
-  const sameSite = crossSite ? '; Secure; SameSite=None' : `; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
+  const sameSite = crossSite
+    ? '; Secure; SameSite=None; Partitioned'
+    : `; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
   res.setHeader(
     'Set-Cookie',
     `${COOKIE}=${encodeURIComponent(token || '')}; HttpOnly; Path=/; Max-Age=${maxAge}${sameSite}`
@@ -163,8 +166,8 @@ function corsHeaders(req) {
   };
 }
 
-function requireUser(db, token) {
-  const auth = readAuth(db, token);
+async function requireUser(db, token) {
+  const auth = await readAuth(db, token);
   if (!auth) throw new HttpError(401, 'Sign in required.', 'UNAUTHENTICATED');
   return auth;
 }
@@ -197,11 +200,11 @@ async function route(req, res, db, rawBody) {
   params = match('GET', '/api/health/ready', req);
   if (params) {
     try {
-      db.prepare('SELECT 1 AS ok').get();
+      await db.prepare('SELECT 1 AS ok').get();
     } catch {
       return send(res, 503, { ok: false, service: 'dukaanos-api', code: 'NOT_READY' });
     }
-    return send(res, 200, { ok: true, service: 'dukaanos-api', persistence: 'sqlite' });
+    return send(res, 200, { ok: true, service: 'dukaanos-api', persistence: db.driver });
   }
 
   params = match('GET', '/api/health', req);
@@ -209,20 +212,20 @@ async function route(req, res, db, rawBody) {
     return send(res, 200, {
       ok: true,
       service: 'dukaanos-api',
-      persistence: 'sqlite',
+      persistence: db.driver,
       payments: describePayments(),
     });
   }
 
   params = match('GET', '/api/plans', req);
-  if (params) return send(res, 200, { plans: listPublicPlans(db), payments: describePayments() });
+  if (params) return send(res, 200, { plans: await listPublicPlans(db), payments: describePayments() });
 
   params = match('POST', '/api/contact', req);
   if (params) {
     if (!rateLimit(`contact:${ip}`, loose, 15 * 60 * 1000)) {
       throw new HttpError(429, 'Too many messages. Try again later.', 'RATE_LIMIT');
     }
-    return send(res, 201, saveContact(db, body));
+    return send(res, 201, await saveContact(db, body));
   }
 
   params = match('POST', '/api/auth/register', req);
@@ -232,15 +235,15 @@ async function route(req, res, db, rawBody) {
     }
     const created = await registerUser(db, body);
     // Registration must not keep whatever account this browser was already using.
-    if (token) logoutUser(db, token);
+    if (token) await logoutUser(db, token);
     setSessionCookie(res, '', req);
     return send(res, 201, created);
   }
 
   params = match('POST', '/api/auth/verify', req) || match('POST', '/api/auth/verify-email', req);
   if (params) {
-    const verified = verifyEmail(db, body.token);
-    if (token) logoutUser(db, token);
+    const verified = await verifyEmail(db, body.token);
+    if (token) await logoutUser(db, token);
     setSessionCookie(res, '', req);
     return send(res, 200, verified);
   }
@@ -254,28 +257,28 @@ async function route(req, res, db, rawBody) {
       throw new HttpError(429, 'Too many sign-in attempts. Try again later.', 'RATE_LIMIT');
     }
     const result = await loginUser(db, body.email, body.password);
-    if (token) logoutUser(db, token);
+    if (token) await logoutUser(db, token);
     setSessionCookie(res, result.token, req);
     return send(res, 200, result.view);
   }
 
   params = match('POST', '/api/auth/refresh', req);
   if (params) {
-    const refreshed = refreshSession(db, token);
+    const refreshed = await refreshSession(db, token);
     setSessionCookie(res, refreshed.token, req);
     return send(res, 200, refreshed.view);
   }
 
   params = match('GET', '/api/auth/me', req);
   if (params) {
-    const auth = readAuth(db, token);
+    const auth = await readAuth(db, token);
     if (!auth) throw new HttpError(401, 'Sign in required.', 'UNAUTHENTICATED');
     return send(res, 200, auth.view);
   }
 
   params = match('POST', '/api/auth/logout', req);
   if (params) {
-    logoutUser(db, token);
+    await logoutUser(db, token);
     setSessionCookie(res, '', req);
     return send(res, 200, { ok: true });
   }
@@ -293,14 +296,14 @@ async function route(req, res, db, rawBody) {
 
   params = match('GET', '/api/session', req);
   if (params) {
-    const auth = readAuth(db, token);
+    const auth = await readAuth(db, token);
     return send(res, 200, auth ? auth.view : { user: null, payments: describePayments() });
   }
 
   params = match('POST', '/api/billing/webhook', req);
-  if (params) return send(res, 200, applyWebhook(db, rawBody, req.headers['x-dukaanos-signature']));
+  if (params) return send(res, 200, await applyWebhook(db, rawBody, req.headers['x-dukaanos-signature']));
 
-  const auth = requireUser(db, token);
+  const auth = await requireUser(db, token);
 
   params = match('PATCH', '/api/account', req);
   if (params) return send(res, 200, { user: await updateAccount(db, auth.user, body) });
@@ -309,138 +312,138 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 200, await changePassword(db, auth.user, body.currentPassword, body.nextPassword));
 
   params = match('POST', '/api/billing/select', req);
-  if (params) return send(res, 200, selectPlan(db, auth.user, auth.session, body.planId));
+  if (params) return send(res, 200, await selectPlan(db, auth.user, auth.session, body.planId));
 
   params = match('POST', '/api/billing/test-confirm', req);
   if (params) {
-    return send(res, 200, confirmTestPayment(db, auth.user, auth.session, body.paymentId, body.acknowledgement));
+    return send(res, 200, await confirmTestPayment(db, auth.user, auth.session, body.paymentId, body.acknowledgement));
   }
 
   params = match('POST', '/api/billing/change', req);
-  if (params) return send(res, 200, changePlan(db, auth.user, auth.session, body.planId));
+  if (params) return send(res, 200, await changePlan(db, auth.user, auth.session, body.planId));
 
   params = match('POST', '/api/billing/cancel', req);
-  if (params) return send(res, 200, cancelSubscription(db, auth.user, auth.session));
+  if (params) return send(res, 200, await cancelSubscription(db, auth.user, auth.session));
 
   params = match('GET', '/api/billing', req);
-  if (params) return send(res, 200, billingSummary(db, auth.user, auth.session));
+  if (params) return send(res, 200, await billingSummary(db, auth.user, auth.session));
 
   params = match('POST', '/api/onboarding', req);
-  if (params) return send(res, 200, completeOnboarding(db, auth.user, auth.session, body));
+  if (params) return send(res, 200, await completeOnboarding(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/workspace', req);
-  if (params) return send(res, 200, workspaceBundle(db, auth.user, auth.session));
+  if (params) return send(res, 200, await workspaceBundle(db, auth.user, auth.session));
 
   params = match('POST', '/api/session/organization', req);
-  if (params) return send(res, 200, switchOrganization(db, auth.user, auth.session, body.organizationId));
+  if (params) return send(res, 200, await switchOrganization(db, auth.user, auth.session, body.organizationId));
 
   params = match('POST', '/api/inventory/adjust', req);
-  if (params) return send(res, 200, adjustInventory(db, auth.user, auth.session, body));
+  if (params) return send(res, 200, await adjustInventory(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/dev/expire-subscription', req);
-  if (params) return send(res, 200, expireOwnTestSubscription(db, auth.user, auth.session));
+  if (params) return send(res, 200, await expireOwnTestSubscription(db, auth.user, auth.session));
 
   params = match('POST', '/api/products', req);
-  if (params) return send(res, 201, saveProduct(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await saveProduct(db, auth.user, auth.session, body));
 
   params = match('PATCH', '/api/products/:id', req);
-  if (params) return send(res, 200, saveProduct(db, auth.user, auth.session, { ...body, id: params.id }));
+  if (params) return send(res, 200, await saveProduct(db, auth.user, auth.session, { ...body, id: params.id }));
 
   params = match('POST', '/api/customers', req);
-  if (params) return send(res, 201, createCustomer(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createCustomer(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/customers/:id', req);
   if (params) {
-    const bundle = workspaceBundle(db, auth.user, auth.session);
+    const bundle = await workspaceBundle(db, auth.user, auth.session);
     const customer = bundle.customers.find((item) => item.id === params.id);
     if (!customer) throw new HttpError(404, 'Customer not found.', 'NOT_FOUND');
     return send(res, 200, { customer });
   }
 
   params = match('POST', '/api/suppliers', req);
-  if (params) return send(res, 201, createSupplier(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createSupplier(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/sales', req);
   if (params) {
-    return send(res, 201, createSale(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
+    return send(res, 201, await createSale(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
   }
 
   params = match('POST', '/api/sales/:id/return', req);
-  if (params) return send(res, 200, returnSale(db, auth.user, auth.session, params.id, body));
+  if (params) return send(res, 200, await returnSale(db, auth.user, auth.session, params.id, body));
 
   params = match('PATCH', '/api/sales/:id', req);
-  if (params) return send(res, 200, updateSaleStatus(db, auth.user, auth.session, params.id, body.status));
+  if (params) return send(res, 200, await updateSaleStatus(db, auth.user, auth.session, params.id, body.status));
 
   params = match('POST', '/api/purchases', req);
   if (params) {
-    return send(res, 201, createPurchase(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
+    return send(res, 201, await createPurchase(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
   }
 
   params = match('POST', '/api/purchases/:id/receive', req);
-  if (params) return send(res, 200, receivePurchase(db, auth.user, auth.session, params.id));
+  if (params) return send(res, 200, await receivePurchase(db, auth.user, auth.session, params.id));
 
   params = match('POST', '/api/purchases/:id/return', req);
-  if (params) return send(res, 200, returnPurchase(db, auth.user, auth.session, params.id, body));
+  if (params) return send(res, 200, await returnPurchase(db, auth.user, auth.session, params.id, body));
 
   params = match('GET', '/api/inventory/movements', req);
-  if (params) return send(res, 200, stockMovements(db, auth.user, auth.session));
+  if (params) return send(res, 200, await stockMovements(db, auth.user, auth.session));
 
   params = match('GET', '/api/warehouses', req);
-  if (params) return send(res, 200, listWarehouses(db, auth.user, auth.session));
+  if (params) return send(res, 200, await listWarehouses(db, auth.user, auth.session));
 
   params = match('POST', '/api/warehouses', req);
-  if (params) return send(res, 201, createWarehouse(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createWarehouse(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/inventory/transfers', req);
-  if (params) return send(res, 201, transferStock(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await transferStock(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/branches', req);
-  if (params) return send(res, 200, listBranches(db, auth.user, auth.session));
+  if (params) return send(res, 200, await listBranches(db, auth.user, auth.session));
 
   params = match('POST', '/api/branches', req);
-  if (params) return send(res, 201, createBranch(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createBranch(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/audit', req);
-  if (params) return send(res, 200, listAudit(db, auth.user, auth.session));
+  if (params) return send(res, 200, await listAudit(db, auth.user, auth.session));
 
   params = match('GET', '/api/products/barcode/:code', req);
-  if (params) return send(res, 200, findByBarcode(db, auth.user, auth.session, params.code));
+  if (params) return send(res, 200, await findByBarcode(db, auth.user, auth.session, params.code));
 
   params = match('POST', '/api/expenses', req);
-  if (params) return send(res, 201, createExpense(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createExpense(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/payments', req);
-  if (params) return send(res, 201, createBusinessPayment(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await createBusinessPayment(db, auth.user, auth.session, body));
 
   params = match('PATCH', '/api/payments/:id', req);
-  if (params) return send(res, 200, updatePaymentStatus(db, auth.user, auth.session, params.id, body.status));
+  if (params) return send(res, 200, await updatePaymentStatus(db, auth.user, auth.session, params.id, body.status));
 
   params = match('PATCH', '/api/settings', req);
-  if (params) return send(res, 200, updateBusinessSettings(db, auth.user, auth.session, body));
+  if (params) return send(res, 200, await updateBusinessSettings(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/members', req);
-  if (params) return send(res, 201, inviteMember(db, auth.user, auth.session, body));
+  if (params) return send(res, 201, await inviteMember(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/admin/overview', req);
-  if (params) return send(res, 200, adminOverview(db, auth.user));
+  if (params) return send(res, 200, await adminOverview(db, auth.user));
 
   params = match('GET', '/api/admin/organizations', req);
-  if (params) return send(res, 200, { organizations: adminOrganizations(db, auth.user) });
+  if (params) return send(res, 200, { organizations: await adminOrganizations(db, auth.user) });
 
   params = match('GET', '/api/admin/users', req);
-  if (params) return send(res, 200, { users: adminUsers(db, auth.user) });
+  if (params) return send(res, 200, { users: await adminUsers(db, auth.user) });
 
   params = match('GET', '/api/admin/events', req);
-  if (params) return send(res, 200, { events: adminEvents(db, auth.user) });
+  if (params) return send(res, 200, { events: await adminEvents(db, auth.user) });
 
   params = match('POST', '/api/admin/organizations/:id/suspend', req);
-  if (params) return send(res, 200, setOrganizationSuspended(db, auth.user, params.id, true));
+  if (params) return send(res, 200, await setOrganizationSuspended(db, auth.user, params.id, true));
 
   params = match('POST', '/api/admin/organizations/:id/unsuspend', req);
-  if (params) return send(res, 200, setOrganizationSuspended(db, auth.user, params.id, false));
+  if (params) return send(res, 200, await setOrganizationSuspended(db, auth.user, params.id, false));
 
   params = match('PATCH', '/api/admin/plans/:id', req);
-  if (params) return send(res, 200, { plan: adminUpdatePlan(db, auth.user, params.id, body) });
+  if (params) return send(res, 200, { plan: await adminUpdatePlan(db, auth.user, params.id, body) });
 
   throw new HttpError(404, 'Not found.', 'NOT_FOUND');
 }
@@ -485,8 +488,13 @@ export function createServer(db) {
   });
 }
 
-export function startServer({ dbPath, port = 8787, host = '127.0.0.1' } = {}) {
-  const db = openDatabase(dbPath);
+export async function startServer({ dbPath, port = 8787, host = '127.0.0.1', databaseUrl } = {}) {
+  // An explicit file stays on SQLite, including the temporary files used by tests.
+  // DATABASE_URL applies only when the process is started without a file path.
+  const selectedUrl = databaseUrl || (dbPath ? '' : process.env.DATABASE_URL || '');
+  const db = selectedUrl
+    ? await openDatabase(undefined, { databaseUrl: selectedUrl })
+    : await openDatabase(dbPath);
   const server = createServer(db);
   return new Promise((resolve) => {
     server.listen(port, host, () => {
@@ -502,5 +510,8 @@ if (invokedDirectly) {
   startServer({ port, host }).then((server) => {
     const address = server.address();
     console.log(`DukaanOS API listening on http://${host}:${address.port}`);
+  }).catch((error) => {
+    console.error(error?.message || error);
+    process.exit(1);
   });
 }
