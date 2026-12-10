@@ -267,6 +267,7 @@ CREATE TABLE IF NOT EXISTS purchases (
   total_cost DOUBLE PRECISION NOT NULL DEFAULT 0,
   payment_status TEXT NOT NULL,
   notes TEXT,
+  stock_received INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL
 );
 
@@ -334,6 +335,27 @@ CREATE TABLE IF NOT EXISTS contact_messages (
   created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS document_returns (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  kind TEXT NOT NULL CHECK (kind IN ('sale', 'purchase')),
+  source_id TEXT NOT NULL,
+  items_json TEXT NOT NULL,
+  amount REAL NOT NULL,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (organization_id, kind, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  idem_key TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (organization_id, idem_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_members_user ON organization_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_members_org ON organization_members(organization_id);
 CREATE INDEX IF NOT EXISTS idx_products_org ON products(organization_id);
@@ -388,6 +410,10 @@ ALTER TABLE business_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business_settings FORCE ROW LEVEL SECURITY;
 ALTER TABLE contact_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE contact_messages FORCE ROW LEVEL SECURITY;
+ALTER TABLE document_returns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE document_returns FORCE ROW LEVEL SECURITY;
+ALTER TABLE idempotency_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE idempotency_keys FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY users_self ON users FOR SELECT USING (id = app_current_user_id() OR app_is_platform_admin());
 CREATE POLICY profiles_self ON profiles FOR ALL USING (user_id = app_current_user_id() OR app_is_platform_admin()) WITH CHECK (user_id = app_current_user_id() OR app_is_platform_admin());
@@ -409,6 +435,64 @@ CREATE POLICY expenses_tenant ON expenses FOR ALL USING (app_visible_org(organiz
 CREATE POLICY payments_tenant ON payments FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY payment_receipts_tenant ON payment_receipts FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 CREATE POLICY business_settings_tenant ON business_settings FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY document_returns_tenant ON document_returns FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY idempotency_keys_tenant ON idempotency_keys FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+
+CREATE TABLE IF NOT EXISTS warehouses (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  name TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS warehouse_stock (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  warehouse_id TEXT NOT NULL REFERENCES warehouses(id),
+  product_id TEXT NOT NULL,
+  qty INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (warehouse_id, product_id)
+);
+CREATE TABLE IF NOT EXISTS stock_transfers (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  product_id TEXT NOT NULL,
+  from_warehouse_id TEXT NOT NULL,
+  to_warehouse_id TEXT NOT NULL,
+  qty INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS branches (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  name TEXT NOT NULL,
+  location TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations(id),
+  user_id TEXT,
+  action TEXT NOT NULL,
+  entity TEXT,
+  detail TEXT,
+  created_at TEXT NOT NULL
+);
+ALTER TABLE warehouses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE warehouses FORCE ROW LEVEL SECURITY;
+ALTER TABLE warehouse_stock ENABLE ROW LEVEL SECURITY;
+ALTER TABLE warehouse_stock FORCE ROW LEVEL SECURITY;
+ALTER TABLE stock_transfers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE stock_transfers FORCE ROW LEVEL SECURITY;
+ALTER TABLE branches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE branches FORCE ROW LEVEL SECURITY;
+ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY warehouses_tenant ON warehouses FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY warehouse_stock_tenant ON warehouse_stock FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY stock_transfers_tenant ON stock_transfers FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY branches_tenant ON branches FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
+CREATE POLICY audit_events_tenant ON audit_events FOR ALL USING (app_visible_org(organization_id)) WITH CHECK (app_visible_org(organization_id));
 
 -- Sessions, email tokens, trial claims, and contact messages have no client policies.
 -- With row level security forced, direct client roles cannot read or write them.

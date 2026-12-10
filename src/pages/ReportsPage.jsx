@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -30,7 +30,18 @@ const REPORT_TABS = [
 
 export default function ReportsPage() {
   const { sales, purchases, products, expenses, formatMoney, pushToast, entitlements, activeBusiness } = useApp();
-  const [activeTab, setActiveTab] = useState('pnl');
+  const reportTabs = REPORT_TABS.filter((tab) => {
+    if (tab.id === 'pnl') return Boolean(entitlements?.analytics);
+    if (tab.id === 'purchases') return Boolean(entitlements?.purchases);
+    if (tab.id === 'expenses') return Boolean(entitlements?.expenses);
+    if (tab.id === 'inventory') return Boolean(entitlements?.inventory);
+    return Boolean(entitlements?.sales);
+  });
+  const [activeTab, setActiveTab] = useState(reportTabs[0]?.id || 'sales');
+  const tabKey = reportTabs.map((tab) => tab.id).join(',');
+  useEffect(() => {
+    if (!reportTabs.some((tab) => tab.id === activeTab) && reportTabs[0]) setActiveTab(reportTabs[0].id);
+  }, [activeTab, tabKey, reportTabs]);
   const [dateRange, setDateRange] = useState('90D');
   const [customRange, setCustomRange] = useState({ from: '2026-10-01', to: '2026-12-07' });
 
@@ -137,7 +148,7 @@ export default function ReportsPage() {
 
       {/* Report Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-        {REPORT_TABS.map((tab) => {
+        {reportTabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
           return (

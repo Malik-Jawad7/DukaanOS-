@@ -5,7 +5,7 @@ import { documentHtml, printDocument, recordedSplit } from '../../lib/printDocum
 import Badge from './Badge';
 import Button from './Button';
 
-export default function InvoicePreview({ sale, onMarkPaid }) {
+export default function InvoicePreview({ sale, onMarkPaid, onReturn }) {
   const { activeBusiness, customers, products, formatMoney } = useApp();
   if (!sale) return null;
 
@@ -148,10 +148,15 @@ export default function InvoicePreview({ sale, onMarkPaid }) {
           <Printer className="h-3.5 w-3.5" />
           Print / Save PDF
         </Button>
-        {sale.status !== 'Paid' && onMarkPaid && (
+        {sale.status !== 'Paid' && sale.status !== 'Returned' && onMarkPaid && (
           <Button size="sm" onClick={() => onMarkPaid(sale.id)}>
             <CheckCircle2 className="h-3.5 w-3.5" />
             Mark as Paid
+          </Button>
+        )}
+        {sale.status !== 'Returned' && onReturn && (
+          <Button variant="secondary" size="sm" onClick={() => onReturn(sale.id)}>
+            Return
           </Button>
         )}
       </div>

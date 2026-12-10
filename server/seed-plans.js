@@ -78,7 +78,7 @@ for (const account of ACCOUNTS) {
     `INSERT INTO organizations (
       id, name, business_type, address, country, currency, phone, financial_year, language,
       tax_rate, location, cash_balance, status, owner_user_id, is_demo, onboarding_completed, created_at, updated_at
-    ) VALUES (?, ?, 'Retail shop', ?, 'Pakistan', 'PKR', '+92 300 0000000', 'July', 'en', 0, ?, ?, 'active', ?, 0, 1, ?, ?)`
+    ) VALUES (?, ?, 'Retail shop', ?, 'Pakistan', 'PKR', '+92 300 0000000', 'July', 'en', 0, ?, ?, 'active', ?, 1, 1, ?, ?)`
   ).run(orgId, account.business, `12 ${account.city} Road`, account.city, account.cash, userId, ts, ts);
   db.prepare(
     `INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, 'owner', ?)`

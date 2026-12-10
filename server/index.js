@@ -27,13 +27,25 @@ import {
   loginUser,
   logoutUser,
   readAuth,
+  receivePurchase,
+  refreshSession,
   registerUser,
   requestPasswordReset,
   resendVerification,
   resetPassword,
+  returnPurchase,
+  returnSale,
   saveContact,
   adjustInventory,
+  stockMovements,
   expireOwnTestSubscription,
+  findByBarcode,
+  listAudit,
+  listBranches,
+  listWarehouses,
+  createBranch,
+  createWarehouse,
+  transferStock,
   saveProduct,
   selectPlan,
   setOrganizationSuspended,
@@ -51,8 +63,11 @@ const COOKIE = 'dukaanos_session';
 
 function send(res, status, body) {
   const payload = JSON.stringify(body);
+  // writeHead replaces the header map. Keep the session cookie that login just set.
+  const setCookie = res.getHeader('Set-Cookie');
   res.writeHead(status, {
     ...(res.dukaanosCors || {}),
+    ...(setCookie ? { 'Set-Cookie': setCookie } : {}),
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -176,7 +191,20 @@ async function route(req, res, db, rawBody) {
   const ip = req.socket.remoteAddress || 'local';
   const loose = process.env.NODE_ENV === 'test' ? 100 : 8;
 
-  let params = match('GET', '/api/health', req);
+  let params = match('GET', '/api/health/live', req);
+  if (params) return send(res, 200, { ok: true, service: 'dukaanos-api' });
+
+  params = match('GET', '/api/health/ready', req);
+  if (params) {
+    try {
+      db.prepare('SELECT 1 AS ok').get();
+    } catch {
+      return send(res, 503, { ok: false, service: 'dukaanos-api', code: 'NOT_READY' });
+    }
+    return send(res, 200, { ok: true, service: 'dukaanos-api', persistence: 'sqlite' });
+  }
+
+  params = match('GET', '/api/health', req);
   if (params) {
     return send(res, 200, {
       ok: true,
@@ -202,14 +230,23 @@ async function route(req, res, db, rawBody) {
     if (!rateLimit(`register:${ip}`, loose, 15 * 60 * 1000)) {
       throw new HttpError(429, 'Too many registration attempts. Try again later.', 'RATE_LIMIT');
     }
-    return send(res, 201, await registerUser(db, body));
+    const created = await registerUser(db, body);
+    // Registration must not keep whatever account this browser was already using.
+    if (token) logoutUser(db, token);
+    setSessionCookie(res, '', req);
+    return send(res, 201, created);
   }
 
-  params = match('POST', '/api/auth/verify', req);
-  if (params) return send(res, 200, verifyEmail(db, body.token));
+  params = match('POST', '/api/auth/verify', req) || match('POST', '/api/auth/verify-email', req);
+  if (params) {
+    const verified = verifyEmail(db, body.token);
+    if (token) logoutUser(db, token);
+    setSessionCookie(res, '', req);
+    return send(res, 200, verified);
+  }
 
   params = match('POST', '/api/auth/resend', req);
-  if (params) return send(res, 200, resendVerification(db, body.email));
+  if (params) return send(res, 200, await resendVerification(db, body.email));
 
   params = match('POST', '/api/auth/login', req);
   if (params) {
@@ -217,8 +254,23 @@ async function route(req, res, db, rawBody) {
       throw new HttpError(429, 'Too many sign-in attempts. Try again later.', 'RATE_LIMIT');
     }
     const result = await loginUser(db, body.email, body.password);
+    if (token) logoutUser(db, token);
     setSessionCookie(res, result.token, req);
     return send(res, 200, result.view);
+  }
+
+  params = match('POST', '/api/auth/refresh', req);
+  if (params) {
+    const refreshed = refreshSession(db, token);
+    setSessionCookie(res, refreshed.token, req);
+    return send(res, 200, refreshed.view);
+  }
+
+  params = match('GET', '/api/auth/me', req);
+  if (params) {
+    const auth = readAuth(db, token);
+    if (!auth) throw new HttpError(401, 'Sign in required.', 'UNAUTHENTICATED');
+    return send(res, 200, auth.view);
   }
 
   params = match('POST', '/api/auth/logout', req);
@@ -233,7 +285,7 @@ async function route(req, res, db, rawBody) {
     if (!rateLimit(`forgot:${ip}`, loose, 15 * 60 * 1000)) {
       throw new HttpError(429, 'Too many reset requests. Try again later.', 'RATE_LIMIT');
     }
-    return send(res, 200, requestPasswordReset(db, body.email));
+    return send(res, 200, await requestPasswordReset(db, body.email));
   }
 
   params = match('POST', '/api/auth/reset', req);
@@ -309,13 +361,50 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 201, createSupplier(db, auth.user, auth.session, body));
 
   params = match('POST', '/api/sales', req);
-  if (params) return send(res, 201, createSale(db, auth.user, auth.session, body));
+  if (params) {
+    return send(res, 201, createSale(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
+  }
+
+  params = match('POST', '/api/sales/:id/return', req);
+  if (params) return send(res, 200, returnSale(db, auth.user, auth.session, params.id, body));
 
   params = match('PATCH', '/api/sales/:id', req);
   if (params) return send(res, 200, updateSaleStatus(db, auth.user, auth.session, params.id, body.status));
 
   params = match('POST', '/api/purchases', req);
-  if (params) return send(res, 201, createPurchase(db, auth.user, auth.session, body));
+  if (params) {
+    return send(res, 201, createPurchase(db, auth.user, auth.session, { ...body, idempotencyKey: req.headers['idempotency-key'] }));
+  }
+
+  params = match('POST', '/api/purchases/:id/receive', req);
+  if (params) return send(res, 200, receivePurchase(db, auth.user, auth.session, params.id));
+
+  params = match('POST', '/api/purchases/:id/return', req);
+  if (params) return send(res, 200, returnPurchase(db, auth.user, auth.session, params.id, body));
+
+  params = match('GET', '/api/inventory/movements', req);
+  if (params) return send(res, 200, stockMovements(db, auth.user, auth.session));
+
+  params = match('GET', '/api/warehouses', req);
+  if (params) return send(res, 200, listWarehouses(db, auth.user, auth.session));
+
+  params = match('POST', '/api/warehouses', req);
+  if (params) return send(res, 201, createWarehouse(db, auth.user, auth.session, body));
+
+  params = match('POST', '/api/inventory/transfers', req);
+  if (params) return send(res, 201, transferStock(db, auth.user, auth.session, body));
+
+  params = match('GET', '/api/branches', req);
+  if (params) return send(res, 200, listBranches(db, auth.user, auth.session));
+
+  params = match('POST', '/api/branches', req);
+  if (params) return send(res, 201, createBranch(db, auth.user, auth.session, body));
+
+  params = match('GET', '/api/audit', req);
+  if (params) return send(res, 200, listAudit(db, auth.user, auth.session));
+
+  params = match('GET', '/api/products/barcode/:code', req);
+  if (params) return send(res, 200, findByBarcode(db, auth.user, auth.session, params.code));
 
   params = match('POST', '/api/expenses', req);
   if (params) return send(res, 201, createExpense(db, auth.user, auth.session, body));

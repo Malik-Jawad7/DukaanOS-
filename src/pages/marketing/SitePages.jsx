@@ -211,7 +211,7 @@ export function PricingPage() {
                 <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-700">
                   {plan.highlights.map((item) => <li key={item}>{item}</li>)}
                 </ul>
-                <Link to="/signup" className="mt-6 rounded-lg bg-[#0F172A] px-3 py-2.5 text-center text-sm font-semibold text-white">{plan.id === 'trial' ? 'Start free trial' : `Choose ${plan.name}`}</Link>
+                <Link to={`/signup?plan=${plan.id}`} className="mt-6 rounded-lg bg-[#0F172A] px-3 py-2.5 text-center text-sm font-semibold text-white">{plan.id === 'trial' ? 'Start free trial' : `Choose ${plan.name}`}</Link>
               </article>
             ))}
           </div>

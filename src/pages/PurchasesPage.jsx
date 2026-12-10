@@ -13,7 +13,7 @@ import Modal from '../components/ui/Modal';
 
 export default function PurchasesPage() {
   const location = useLocation();
-  const { purchases, suppliers, products, addPurchase, formatMoney, activeBusiness } = useApp();
+  const { purchases, suppliers, products, addPurchase, receivePurchase, returnPurchase, formatMoney, activeBusiness } = useApp();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -430,7 +430,31 @@ export default function PurchasesPage() {
                 {formatMoney(selectedPO.totalCost)}
               </span>
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap justify-end gap-2">
+              {!selectedPO.stockReceived && selectedPO.paymentStatus !== 'Returned' && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={async () => {
+                    const purchase = await receivePurchase(selectedPO.id);
+                    if (purchase) setSelectedPO(purchase);
+                  }}
+                >
+                  Receive goods
+                </Button>
+              )}
+              {selectedPO.paymentStatus !== 'Returned' && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={async () => {
+                    const purchase = await returnPurchase(selectedPO.id, 'Returned from the purchase');
+                    if (purchase) setSelectedPO(purchase);
+                  }}
+                >
+                  Return
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"

@@ -19,14 +19,17 @@ import {
   ArrowUpRight,
   History,
   BadgeCheck,
+  Lock,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
 export const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, end: true, group: 'ops' },
   { to: '/sales', label: 'Sales', icon: Receipt, group: 'ops', feature: 'sales' },
+  { to: '/pos', label: 'Point of sale', icon: Receipt, group: 'ops', feature: 'pos' },
   { to: '/purchases', label: 'Purchases', icon: ShoppingBag, group: 'ops', feature: 'purchases' },
   { to: '/inventory', label: 'Inventory', icon: Boxes, group: 'ops', feature: 'inventory' },
+  { to: '/warehouses', label: 'Warehouses', icon: Boxes, group: 'ops', feature: 'warehouses' },
   { to: '/payments', label: 'Payments', icon: CreditCard, end: true, group: 'payments', feature: 'payments' },
   { to: '/payments/received', label: 'Payments Received', icon: ArrowDownLeft, group: 'payments', feature: 'payments' },
   { to: '/payments/sent', label: 'Payments Sent', icon: ArrowUpRight, group: 'payments', feature: 'payments' },
@@ -35,13 +38,20 @@ export const NAV_ITEMS = [
   { to: '/suppliers', label: 'Suppliers', icon: Truck, group: 'accounts', feature: 'suppliers' },
   { to: '/expenses', label: 'Expenses', icon: Wallet, group: 'accounts', feature: 'expenses' },
   { to: '/reports', label: 'Reports', icon: BarChart3, group: 'accounts', feature: 'reports' },
+  { to: '/branches', label: 'Branches', icon: Store, group: 'accounts', feature: 'multiLocation' },
+  { to: '/audit', label: 'Audit log', icon: History, group: 'accounts', feature: 'audit' },
   { to: '/billing', label: 'Subscription', icon: BadgeCheck, group: 'accounts' },
   { to: '/settings', label: 'Settings', icon: Settings, group: 'accounts' },
 ];
 
 export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onCloseMobile }) {
-  const { entitlements, subscription } = useApp();
-  const visible = NAV_ITEMS.filter((item) => !item.feature || entitlements?.[item.feature]);
+  const { entitlements, planFeatures, subscription, accessMode } = useApp();
+  const visible = NAV_ITEMS.map((item) => {
+    if (!item.feature || entitlements?.[item.feature]) return item;
+    const included = Boolean(planFeatures?.[item.feature]);
+    const pending = included && accessMode !== 'full' && accessMode !== 'readonly';
+    return { ...item, locked: true, lockLabel: pending ? 'Payment' : 'Upgrade' };
+  });
   const group = (name) => visible.filter((item) => item.group === name);
   return (
     <>
@@ -154,23 +164,26 @@ export default function Sidebar({ collapsed, onToggleCollapse, mobileOpen, onClo
 }
 
 function SidebarLink({ item, collapsed, onClick }) {
-  const Icon = item.icon;
+  const Icon = item.locked ? Lock : item.icon;
   return (
     <NavLink
       to={item.to}
       end={item.end}
       onClick={onClick}
-      title={collapsed ? item.label : undefined}
+      title={collapsed ? `${item.label}${item.locked ? ` (${item.lockLabel})` : ''}` : undefined}
       className={({ isActive }) =>
         `group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
-          isActive
-            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
-            : 'text-slate-300 hover:text-white hover:bg-slate-800/70 border border-transparent'
+          item.locked
+            ? 'text-slate-500 hover:text-slate-300 hover:bg-slate-800/40 border border-transparent'
+            : isActive
+              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+              : 'text-slate-300 hover:text-white hover:bg-slate-800/70 border border-transparent'
         } ${collapsed ? 'justify-center px-2' : ''}`
       }
     >
       <Icon className="h-[18px] w-[18px] shrink-0" />
       {!collapsed && <span className="truncate">{item.label}</span>}
+      {!collapsed && item.locked && <span className="ml-auto text-[10px] font-semibold uppercase tracking-wide text-slate-500">{item.lockLabel}</span>}
     </NavLink>
   );
 }

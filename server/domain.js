@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { PAYMENT_METHODS, SALE_PAYMENT_METHODS } from '../shared/paymentMethods.js';
 import { withTransaction } from './db.js';
+import { sendMail } from './mail.js';
 import {
   HttpError,
   addDays,
@@ -234,15 +235,21 @@ export function sessionView(db, user, session) {
   let subscription = org ? db.prepare('SELECT * FROM subscriptions WHERE organization_id = ?').get(org.id) : null;
   subscription = refreshSubscription(db, subscription);
   const plan = subscription ? readPlan(db, subscription.plan_id) : null;
+  const accessMode = accessModeOf(org, subscription);
+  const planFeatures = plan?.features || {};
+  // Unpaid and missing subscriptions keep the selected catalogue for the UI,
+  // but they do not grant those modules. Payment confirmation is a later step.
+  const entitlements = accessMode === 'full' || accessMode === 'readonly' ? planFeatures : {};
   const view = {
     user: toUser(db, user),
     organization: org ? { ...toBusiness(org), role: membership?.role } : null,
     organizations: businesses,
     membership: membership ? { role: membership.role, organizationId: membership.organization_id } : null,
     subscription: subscription ? toSubscription(subscription, plan) : null,
-    entitlements: plan?.features || {},
-    limits: plan?.limits || {},
-    accessMode: accessModeOf(org, subscription),
+    planFeatures,
+    entitlements,
+    limits: accessMode === 'full' || accessMode === 'readonly' ? (plan?.limits || {}) : {},
+    accessMode,
     payments: describePayments(),
   };
   return {
@@ -282,9 +289,36 @@ function assertFeature(ctx, feature) {
   }
 }
 
+function assertReadable(ctx, feature) {
+  if (ctx.raw.org.status === 'suspended' || ctx.accessMode === 'blocked') {
+    throw new HttpError(403, 'This workspace is suspended.', 'SUSPENDED');
+  }
+  if (ctx.accessMode !== 'full' && ctx.accessMode !== 'readonly') {
+    throw new HttpError(403, 'An active subscription is required for this action.', 'SUBSCRIPTION_INACTIVE');
+  }
+  if (!ctx.entitlements?.[feature]) {
+    throw new HttpError(403, 'This feature is not included in the current plan.', 'FEATURE_NOT_IN_PLAN');
+  }
+}
+
+function recordAudit(db, orgId, userId, action, entity, detail) {
+  db.prepare(
+    `INSERT INTO audit_events (id, organization_id, user_id, action, entity, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(randomUUID(), orgId, userId || null, action, entity || '', detail || '', nowIso());
+}
+
 function devUrl(pathAndQuery) {
   if (process.env.NODE_ENV === 'production') return undefined;
   return `${appOrigin()}${pathAndQuery}`;
+}
+
+async function deliverAccountMail(email, subject, url, label) {
+  if (!url) return { delivered: false, code: 'SMTP_NOT_CONFIGURED' };
+  return sendMail({
+    to: email,
+    subject,
+    text: `${label}\n\n${url}\n\nThis link expires and can be used once.`,
+  });
 }
 
 export async function registerUser(db, input) {
@@ -300,6 +334,10 @@ export async function registerUser(db, input) {
   }
   const pwError = passwordError(input.password);
   if (pwError) throw new HttpError(400, pwError, 'VALIDATION');
+  const planId = str(input.planId, 40);
+  if (planId && !readPlan(db, planId)?.active) {
+    throw new HttpError(400, 'That plan is not available. Choose one from the pricing page.', 'PLAN_NOT_FOUND');
+  }
   if (db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
     throw new HttpError(409, 'An account with this email already exists.', 'EMAIL_IN_USE');
   }
@@ -316,7 +354,7 @@ export async function registerUser(db, input) {
       email,
       passwordHash,
       adminEmails().includes(email) ? 1 : 0,
-      JSON.stringify({ businessName, businessType, country }),
+      JSON.stringify({ businessName, businessType, country, ...(planId ? { planId } : {}) }),
       ts,
       ts
     );
@@ -325,40 +363,124 @@ export async function registerUser(db, input) {
     ).run(id, fullName, initials(fullName), ts, ts);
   });
   const token = issueEmailToken(db, id, 'verify', 24);
+  const verificationUrl = `${appOrigin()}/verify-email?token=${encodeURIComponent(token)}`;
   const devVerificationUrl = devUrl(`/verify-email?token=${encodeURIComponent(token)}`);
-  if (devVerificationUrl) console.info(`[dukaanos] verification link for ${email}: ${devVerificationUrl}`);
-  return { ok: true, email, devVerificationUrl };
+  if (process.env.NODE_ENV !== 'production') console.info(`[dukaanos] verification link issued for ${email}`);
+  const emailDelivery = await deliverAccountMail(email, 'Verify your DukaanOS email', verificationUrl, 'Verify your email to sign in.');
+  return { ok: true, email, planId: planId || null, devVerificationUrl, emailDelivery };
+}
+
+function currencyForCountry(country) {
+  const key = String(country || '').trim().toLowerCase();
+  if (key === 'pakistan') return 'PKR';
+  if (key === 'united arab emirates') return 'AED';
+  if (key === 'united kingdom') return 'GBP';
+  return 'USD';
+}
+
+function provisionWorkspace(db, user) {
+  const existing = db.prepare(
+    'SELECT organization_id FROM organization_members WHERE user_id = ? ORDER BY created_at LIMIT 1'
+  ).get(user.id);
+  if (existing) return db.prepare('SELECT * FROM organizations WHERE id = ?').get(existing.organization_id);
+  const draft = parseJson(user.signup_draft, {});
+  const org = createOrganization(db, user, draft);
+  const country = str(draft.country, 80);
+  db.prepare(
+    'UPDATE organizations SET onboarding_completed = 1, location = ?, currency = ?, updated_at = ? WHERE id = ?'
+  ).run(country, currencyForCountry(country), nowIso(), org.id);
+  const saved = db.prepare('SELECT * FROM organizations WHERE id = ?').get(org.id);
+  attachSignupPlan(db, user, saved, draft.planId);
+  return saved;
+}
+
+function attachSignupPlan(db, user, org, planId) {
+  const selected = str(planId, 40);
+  if (!selected) return;
+  const plan = readPlan(db, selected);
+  if (!plan?.active) throw new HttpError(400, 'That plan is not available.', 'PLAN_NOT_FOUND');
+  if (db.prepare('SELECT id FROM subscriptions WHERE organization_id = ?').get(org.id)) return;
+  const ts = nowIso();
+  if (plan.id === 'trial') {
+    if (db.prepare('SELECT email FROM trial_claims WHERE email = ?').get(user.email)) {
+      throw new HttpError(409, 'This email has already used the one-time free trial.', 'TRIAL_ALREADY_USED');
+    }
+    const trialEnd = addDays(ts, plan.trialDays || 7);
+    const subId = randomUUID();
+    db.prepare(
+      `INSERT INTO subscriptions (
+        id, organization_id, plan_id, status, trial_start, trial_end, expires_at,
+        payment_status, renewal_status, provider, created_at, updated_at
+      ) VALUES (?, ?, 'trial', 'trialing', ?, ?, ?, 'none', 'none', 'none', ?, ?)`
+    ).run(subId, org.id, ts, trialEnd, trialEnd, ts, ts);
+    db.prepare('INSERT INTO trial_claims (email, user_id, organization_id, claimed_at) VALUES (?, ?, ?, ?)').run(
+      user.email,
+      user.id,
+      org.id,
+      ts
+    );
+    recordEvent(db, org.id, subId, 'trial_started', { trialEnd });
+    return;
+  }
+  const subId = randomUUID();
+  db.prepare(
+    `INSERT INTO subscriptions (
+      id, organization_id, plan_id, status, payment_status, renewal_status, provider, created_at, updated_at
+    ) VALUES (?, ?, ?, 'pending_payment', 'unpaid', 'pending', ?, ?, ?)`
+  ).run(subId, org.id, plan.id, paymentsMode() === 'test' ? 'test' : 'unconfigured', ts, ts);
+  insertPendingPayment(db, org.id, subId, plan);
+  recordEvent(db, org.id, subId, 'payment_pending', { planId: plan.id });
 }
 
 export function verifyEmail(db, token) {
-  const row = db.prepare('SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?').get(sha256(token || ''), 'verify');
-  if (!row || new Date(row.expires_at) <= new Date()) {
-    throw new HttpError(400, 'This verification link is invalid or expired.', 'BAD_TOKEN');
-  }
-  // React StrictMode calls this twice in development. A used link is success when the account is already verified.
-  if (row.used_at) {
-    const user = db.prepare('SELECT email_verified_at FROM users WHERE id = ?').get(row.user_id);
-    if (user?.email_verified_at) return { verified: true };
-    throw new HttpError(400, 'This verification link is invalid or expired.', 'BAD_TOKEN');
-  }
-  const ts = nowIso();
-  db.prepare('UPDATE email_tokens SET used_at = ? WHERE id = ?').run(ts, row.id);
-  db.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?').run(ts, ts, row.user_id);
-  return { verified: true };
+  const clean = String(token ?? '').trim();
+  if (!clean) throw new HttpError(400, 'This verification link is missing a token.', 'MISSING_TOKEN');
+  return withTransaction(db, () => {
+    const row = db.prepare('SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?').get(sha256(clean), 'verify');
+    if (!row) throw new HttpError(400, 'This verification link is invalid.', 'INVALID_TOKEN');
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
+    if (!user) throw new HttpError(400, 'This verification link is not linked to an account.', 'INVALID_TOKEN');
+    if (row.used_at && user.email_verified_at) {
+      provisionWorkspace(db, user);
+      return { verified: true, alreadyVerified: true, email: user.email };
+    }
+    if (new Date(row.expires_at) <= new Date()) {
+      throw new HttpError(400, 'This verification link has expired. Request a new one.', 'EXPIRED_TOKEN');
+    }
+    if (row.used_at) throw new HttpError(400, 'This verification link has already been used.', 'USED_TOKEN');
+    const ts = nowIso();
+    const updated = db.prepare('UPDATE email_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL').run(ts, row.id);
+    if (!updated.changes) {
+      const fresh = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+      if (fresh?.email_verified_at) {
+        provisionWorkspace(db, fresh);
+        return { verified: true, alreadyVerified: true, email: fresh.email };
+      }
+      throw new HttpError(400, 'This verification link has already been used.', 'USED_TOKEN');
+    }
+    db.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), updated_at = ? WHERE id = ?').run(ts, ts, user.id);
+    user.email_verified_at = user.email_verified_at || ts;
+    const org = provisionWorkspace(db, user);
+    return { verified: true, email: user.email, organizationId: org.id };
+  });
 }
 
-export function resendVerification(db, emailInput) {
+export async function resendVerification(db, emailInput) {
   const email = normalizeEmail(emailInput);
   const user = email ? db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
   let devVerificationUrl;
+  let emailDelivery = { delivered: false, code: 'SMTP_NOT_CONFIGURED' };
   if (user && !user.email_verified_at) {
     const token = issueEmailToken(db, user.id, 'verify', 24);
+    const verificationUrl = `${appOrigin()}/verify-email?token=${encodeURIComponent(token)}`;
     devVerificationUrl = devUrl(`/verify-email?token=${encodeURIComponent(token)}`);
+    emailDelivery = await deliverAccountMail(email, 'Verify your DukaanOS email', verificationUrl, 'Verify your email to sign in.');
   }
   return {
     ok: true,
     message: 'If the account exists and is unverified, a new link is ready.',
     devVerificationUrl,
+    emailDelivery,
   };
 }
 
@@ -371,6 +493,7 @@ export async function loginUser(db, emailInput, password) {
     throw new HttpError(403, 'Verify your email before signing in.', 'EMAIL_UNVERIFIED');
   }
   syncAdmin(db, user);
+  withTransaction(db, () => provisionWorkspace(db, user));
   const token = newToken();
   const ts = nowIso();
   const member = db.prepare(
@@ -383,6 +506,19 @@ export async function loginUser(db, emailInput, password) {
   ).run(sessionId, user.id, secretHash(token), member?.organization_id || null, addDays(ts, 14), ts);
   const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId);
   return { token, view: publicView(sessionView(db, user, session)) };
+}
+
+export function refreshSession(db, token) {
+  const auth = readAuth(db, token);
+  if (!auth) throw new HttpError(401, 'Sign in required.', 'UNAUTHENTICATED');
+  const next = newToken();
+  const ts = nowIso();
+  db.prepare('UPDATE sessions SET token_hash = ?, expires_at = ? WHERE id = ?').run(
+    secretHash(next),
+    addDays(ts, 14),
+    auth.session.id
+  );
+  return { token: next, view: auth.view };
 }
 
 export function logoutUser(db, token) {
@@ -403,19 +539,23 @@ export function readAuth(db, token) {
   return { user, session, view: publicView(sessionView(db, user, session)) };
 }
 
-export function requestPasswordReset(db, emailInput) {
+export async function requestPasswordReset(db, emailInput) {
   const email = normalizeEmail(emailInput);
   const user = email ? db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
   let devResetUrl;
+  let emailDelivery = { delivered: false, code: 'SMTP_NOT_CONFIGURED' };
   if (user) {
     const token = issueEmailToken(db, user.id, 'reset', 1);
+    const resetUrl = `${appOrigin()}/reset-password?token=${encodeURIComponent(token)}`;
     devResetUrl = devUrl(`/reset-password?token=${encodeURIComponent(token)}`);
     if (devResetUrl) console.info(`[dukaanos] password reset link for ${email}: ${devResetUrl}`);
+    emailDelivery = await deliverAccountMail(email, 'Reset your DukaanOS password', resetUrl, 'Reset your password.');
   }
   return {
     ok: true,
     message: 'If an account exists for that email, a reset link is ready.',
     devResetUrl,
+    emailDelivery,
   };
 }
 
@@ -461,7 +601,7 @@ function createOrganization(db, user, draft) {
   const id = randomUUID();
   const ts = nowIso();
   const country = str(draft.country, 80);
-  const currency = country.toLowerCase() === 'pakistan' ? 'PKR' : 'USD';
+  const currency = currencyForCountry(country);
   db.prepare(
     `INSERT INTO organizations (
       id, name, business_type, country, currency, language, financial_year, status,
@@ -869,6 +1009,7 @@ function mapPurchase(row) {
     totalCost: Number(row.total_cost || 0),
     paymentStatus: row.payment_status,
     notes: row.notes || '',
+    stockReceived: Number(row.stock_received ?? 1) === 1,
   };
 }
 
@@ -935,6 +1076,17 @@ function listPurchases(db, orgId) {
   return db.prepare('SELECT * FROM purchases WHERE organization_id = ? ORDER BY created_at DESC').all(orgId).map(mapPurchase);
 }
 
+function listMovements(db, orgId) {
+  return db.prepare(
+    `SELECT a.id, a.product_id AS productId, p.name AS productName, a.delta, a.reason, a.created_at AS createdAt
+     FROM inventory_adjustments a
+     JOIN products p ON p.id = a.product_id AND p.organization_id = a.organization_id
+     WHERE a.organization_id = ?
+     ORDER BY a.created_at DESC
+     LIMIT 100`
+  ).all(orgId);
+}
+
 function listExpenses(db, orgId) {
   return db.prepare('SELECT * FROM expenses WHERE organization_id = ? ORDER BY created_at DESC').all(orgId).map(mapExpense);
 }
@@ -962,15 +1114,17 @@ export function workspaceBundle(db, user, session) {
   const ctx = orgContext(db, user, session);
   const orgId = ctx.raw.org.id;
   const settings = db.prepare('SELECT * FROM business_settings WHERE organization_id = ?').get(orgId);
+  const allow = (feature) => Boolean(ctx.entitlements?.[feature]);
   return {
     ...publicView(ctx),
-    products: listProducts(db, orgId),
-    customers: listCustomers(db, orgId),
-    suppliers: listSuppliers(db, orgId),
-    sales: listSales(db, orgId),
-    purchases: listPurchases(db, orgId),
-    expenses: listExpenses(db, orgId),
-    payments: listPayments(db, orgId),
+    products: allow('inventory') ? listProducts(db, orgId) : [],
+    customers: allow('customers') ? listCustomers(db, orgId) : [],
+    suppliers: allow('suppliers') ? listSuppliers(db, orgId) : [],
+    sales: allow('sales') ? listSales(db, orgId) : [],
+    purchases: allow('purchases') ? listPurchases(db, orgId) : [],
+    expenses: allow('expenses') ? listExpenses(db, orgId) : [],
+    payments: allow('payments') ? listPayments(db, orgId) : [],
+    movements: allow('inventory') ? listMovements(db, orgId) : [],
     appearance: mapAppearance(settings),
   };
 }
@@ -983,6 +1137,31 @@ export function switchOrganization(db, user, session, organizationId) {
   db.prepare('UPDATE sessions SET active_organization_id = ? WHERE id = ?').run(organizationId, session.id);
   session.active_organization_id = organizationId;
   return workspaceBundle(db, user, session);
+}
+
+function takeIdempotency(db, orgId, key) {
+  const clean = str(key, 80);
+  if (!clean) return null;
+  const row = db.prepare(
+    'SELECT status_code, response_json FROM idempotency_keys WHERE organization_id = ? AND idem_key = ?'
+  ).get(orgId, clean);
+  if (!row) return { key: clean };
+  return { key: clean, replayed: true, body: parseJson(row.response_json, {}) };
+}
+
+function storeIdempotency(db, orgId, prior, status, body) {
+  if (!prior?.key || prior.replayed) return;
+  db.prepare(
+    `INSERT INTO idempotency_keys (organization_id, idem_key, status_code, response_json, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(orgId, prior.key, status, JSON.stringify(body), nowIso());
+}
+
+function recordMovement(db, orgId, productId, delta, reason) {
+  db.prepare(
+    `INSERT INTO inventory_adjustments (id, organization_id, product_id, delta, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(randomUUID(), orgId, productId, delta, reason, nowIso());
 }
 
 function nextDocId(db, table, _orgId, prefix) {
@@ -1123,10 +1302,13 @@ export function createSupplier(db, user, session, input) {
 export function createSale(db, user, session, input) {
   const ctx = orgContext(db, user, session);
   assertFeature(ctx, 'sales');
+  if (input.channel === 'pos') assertFeature(ctx, 'pos');
   const lines = Array.isArray(input.items) ? input.items : [];
   if (!lines.length) throw new HttpError(400, 'Add at least one product.', 'VALIDATION');
   const orgId = ctx.raw.org.id;
   return withTransaction(db, () => {
+    const prior = takeIdempotency(db, orgId, input.idempotencyKey);
+    if (prior?.replayed) return prior.body;
     const resolved = [];
     for (const line of lines) {
       const product = db.prepare('SELECT * FROM products WHERE id = ? AND organization_id = ?').get(line.productId, orgId);
@@ -1181,6 +1363,7 @@ export function createSale(db, user, session, input) {
         `UPDATE inventory SET stock = stock - ?, sold_units = sold_units + ?, updated_at = ?
          WHERE product_id = ? AND organization_id = ?`
       ).run(line.qty, line.qty, nowIso(), line.productId, orgId);
+      recordMovement(db, orgId, line.productId, -line.qty, `Sale ${id}`);
     }
     if (customer) {
       const unpaid = status === 'Paid' ? 0 : status === 'Partial' ? Math.round(totals.total * 0.5) : totals.total;
@@ -1189,11 +1372,14 @@ export function createSale(db, user, session, input) {
           orders_count = orders_count + 1, last_order_date = ? WHERE id = ? AND organization_id = ?`
       ).run(totals.total, unpaid, date, customer.id, orgId);
     }
-    return {
+    const result = {
       sale: mapSale(db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(id, orgId)),
       products: listProducts(db, orgId),
       customers: listCustomers(db, orgId),
+      movements: listMovements(db, orgId),
     };
+    storeIdempotency(db, orgId, prior, 201, result);
+    return result;
   });
 }
 
@@ -1207,6 +1393,7 @@ export function updateSaleStatus(db, user, session, saleId, status) {
   return withTransaction(db, () => {
     const sale = db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId);
     if (!sale) throw new HttpError(404, 'Sale not found.', 'NOT_FOUND');
+    if (sale.status === 'Returned') throw new HttpError(409, 'This invoice was returned.', 'ALREADY_RETURNED');
     const delta = saleUnpaid(status, sale.total) - saleUnpaid(sale.status, sale.total);
     db.prepare('UPDATE sales SET status = ? WHERE id = ? AND organization_id = ?').run(status, saleId, orgId);
     if (sale.customer_id && delta !== 0) {
@@ -1227,7 +1414,10 @@ export function createPurchase(db, user, session, input) {
   const lines = Array.isArray(input.items) ? input.items : [];
   if (!lines.length) throw new HttpError(400, 'Add at least one product.', 'VALIDATION');
   const orgId = ctx.raw.org.id;
+  const receiveNow = input.receiveLater !== true;
   return withTransaction(db, () => {
+    const prior = takeIdempotency(db, orgId, input.idempotencyKey);
+    if (prior?.replayed) return prior.body;
     const resolved = [];
     for (const line of lines) {
       const product = db.prepare('SELECT * FROM products WHERE id = ? AND organization_id = ?').get(line.productId, orgId);
@@ -1249,13 +1439,16 @@ export function createPurchase(db, user, session, input) {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(input.date || '') ? input.date : nowIso().slice(0, 10);
     db.prepare(
       `INSERT INTO purchases (
-        id, organization_id, date, supplier_id, supplier_name, items_json, total_cost, payment_status, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, orgId, date, supplier?.id || null, supplierName, JSON.stringify(resolved), totalCost, paymentStatus, str(input.notes, 500), nowIso());
+        id, organization_id, date, supplier_id, supplier_name, items_json, total_cost, payment_status, notes, stock_received, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, orgId, date, supplier?.id || null, supplierName, JSON.stringify(resolved), totalCost, paymentStatus, str(input.notes, 500), receiveNow ? 1 : 0, nowIso());
     for (const line of resolved) {
-      db.prepare(
-        `UPDATE inventory SET stock = stock + ?, updated_at = ? WHERE product_id = ? AND organization_id = ?`
-      ).run(line.qty, nowIso(), line.productId, orgId);
+      if (receiveNow) {
+        db.prepare(
+          `UPDATE inventory SET stock = stock + ?, updated_at = ? WHERE product_id = ? AND organization_id = ?`
+        ).run(line.qty, nowIso(), line.productId, orgId);
+        recordMovement(db, orgId, line.productId, line.qty, `Purchase ${id} received`);
+      }
       db.prepare('UPDATE products SET purchase_price = ?, updated_at = ? WHERE id = ? AND organization_id = ?').run(
         line.unitCost,
         nowIso(),
@@ -1270,10 +1463,145 @@ export function createPurchase(db, user, session, input) {
          WHERE id = ? AND organization_id = ?`
       ).run(totalCost, payable, date, supplier.id, orgId);
     }
-    return {
+    const result = {
       purchase: mapPurchase(db.prepare('SELECT * FROM purchases WHERE id = ? AND organization_id = ?').get(id, orgId)),
       products: listProducts(db, orgId),
       suppliers: listSuppliers(db, orgId),
+      movements: listMovements(db, orgId),
+    };
+    storeIdempotency(db, orgId, prior, 201, result);
+    return result;
+  });
+}
+
+function existingReturn(db, orgId, kind, sourceId) {
+  return db.prepare(
+    'SELECT * FROM document_returns WHERE organization_id = ? AND kind = ? AND source_id = ?'
+  ).get(orgId, kind, sourceId);
+}
+
+export function returnSale(db, user, session, saleId, input = {}) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'sales');
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId);
+    if (!sale) throw new HttpError(404, 'Sale not found.', 'NOT_FOUND');
+    if (existingReturn(db, orgId, 'sale', saleId) || sale.status === 'Returned') {
+      return {
+        sale: mapSale(db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId)),
+        products: listProducts(db, orgId),
+        customers: listCustomers(db, orgId),
+        movements: listMovements(db, orgId),
+        alreadyReturned: true,
+      };
+    }
+    const items = parseJson(sale.items_json, []);
+    for (const line of items) {
+      db.prepare(
+        `UPDATE inventory SET stock = stock + ?, sold_units = MAX(0, sold_units - ?), updated_at = ?
+         WHERE product_id = ? AND organization_id = ?`
+      ).run(line.qty, line.qty, nowIso(), line.productId, orgId);
+      recordMovement(db, orgId, line.productId, line.qty, `Return ${saleId}`);
+    }
+    if (sale.customer_id) {
+      db.prepare(
+        `UPDATE customers SET outstanding_balance = MAX(0, outstanding_balance - ?) WHERE id = ? AND organization_id = ?`
+      ).run(saleUnpaid(sale.status, sale.total), sale.customer_id, orgId);
+    }
+    db.prepare('UPDATE sales SET status = ? WHERE id = ? AND organization_id = ?').run('Returned', saleId, orgId);
+    db.prepare(
+      `INSERT INTO document_returns (id, organization_id, kind, source_id, items_json, amount, reason, created_at)
+       VALUES (?, ?, 'sale', ?, ?, ?, ?, ?)`
+    ).run(randomUUID(), orgId, saleId, sale.items_json, sale.total, str(input.reason, 200), nowIso());
+    return {
+      sale: mapSale(db.prepare('SELECT * FROM sales WHERE id = ? AND organization_id = ?').get(saleId, orgId)),
+      products: listProducts(db, orgId),
+      customers: listCustomers(db, orgId),
+      movements: listMovements(db, orgId),
+    };
+  });
+}
+
+export function receivePurchase(db, user, session, purchaseId) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'purchases');
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const purchase = db.prepare('SELECT * FROM purchases WHERE id = ? AND organization_id = ?').get(purchaseId, orgId);
+    if (!purchase) throw new HttpError(404, 'Purchase not found.', 'NOT_FOUND');
+    if (Number(purchase.stock_received) === 1 || purchase.payment_status === 'Returned') {
+      return {
+        purchase: mapPurchase(purchase),
+        products: listProducts(db, orgId),
+        movements: listMovements(db, orgId),
+        alreadyReceived: Number(purchase.stock_received) === 1,
+      };
+    }
+    const items = parseJson(purchase.items_json, []);
+    for (const line of items) {
+      db.prepare(
+        `UPDATE inventory SET stock = stock + ?, updated_at = ? WHERE product_id = ? AND organization_id = ?`
+      ).run(line.qty, nowIso(), line.productId, orgId);
+      recordMovement(db, orgId, line.productId, line.qty, `Purchase ${purchaseId} received`);
+    }
+    db.prepare('UPDATE purchases SET stock_received = 1 WHERE id = ? AND organization_id = ?').run(purchaseId, orgId);
+    return {
+      purchase: mapPurchase(db.prepare('SELECT * FROM purchases WHERE id = ? AND organization_id = ?').get(purchaseId, orgId)),
+      products: listProducts(db, orgId),
+      suppliers: listSuppliers(db, orgId),
+      movements: listMovements(db, orgId),
+    };
+  });
+}
+
+export function returnPurchase(db, user, session, purchaseId, input = {}) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'purchases');
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const purchase = db.prepare('SELECT * FROM purchases WHERE id = ? AND organization_id = ?').get(purchaseId, orgId);
+    if (!purchase) throw new HttpError(404, 'Purchase not found.', 'NOT_FOUND');
+    if (existingReturn(db, orgId, 'purchase', purchaseId) || purchase.payment_status === 'Returned') {
+      return {
+        purchase: mapPurchase(purchase),
+        products: listProducts(db, orgId),
+        suppliers: listSuppliers(db, orgId),
+        movements: listMovements(db, orgId),
+        alreadyReturned: true,
+      };
+    }
+    const items = parseJson(purchase.items_json, []);
+    if (Number(purchase.stock_received) === 1) {
+      for (const line of items) {
+        const inventory = db.prepare('SELECT stock FROM inventory WHERE product_id = ? AND organization_id = ?').get(line.productId, orgId);
+        if (Number(inventory?.stock || 0) < line.qty) {
+          throw new HttpError(400, `${line.name} no longer has the received quantity.`, 'INSUFFICIENT_STOCK');
+        }
+      }
+      for (const line of items) {
+        db.prepare(
+          `UPDATE inventory SET stock = stock - ?, updated_at = ? WHERE product_id = ? AND organization_id = ?`
+        ).run(line.qty, nowIso(), line.productId, orgId);
+        recordMovement(db, orgId, line.productId, -line.qty, `Purchase return ${purchaseId}`);
+      }
+    }
+    if (purchase.supplier_id) {
+      const payable = purchase.payment_status === 'Paid' ? 0 : purchase.payment_status === 'Partial' ? Math.round(purchase.total_cost * 0.5) : purchase.total_cost;
+      db.prepare(
+        `UPDATE suppliers SET outstanding_payable = MAX(0, outstanding_payable - ?) WHERE id = ? AND organization_id = ?`
+      ).run(payable, purchase.supplier_id, orgId);
+    }
+    db.prepare('UPDATE purchases SET payment_status = ? WHERE id = ? AND organization_id = ?').run('Returned', purchaseId, orgId);
+    db.prepare(
+      `INSERT INTO document_returns (id, organization_id, kind, source_id, items_json, amount, reason, created_at)
+       VALUES (?, ?, 'purchase', ?, ?, ?, ?, ?)`
+    ).run(randomUUID(), orgId, purchaseId, purchase.items_json, purchase.total_cost, str(input.reason, 200), nowIso());
+    return {
+      purchase: mapPurchase(db.prepare('SELECT * FROM purchases WHERE id = ? AND organization_id = ?').get(purchaseId, orgId)),
+      products: listProducts(db, orgId),
+      suppliers: listSuppliers(db, orgId),
+      movements: listMovements(db, orgId),
     };
   });
 }
@@ -1509,6 +1837,7 @@ export function inviteMember(db, user, session, input) {
   db.prepare(
     `INSERT INTO organization_members (id, organization_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)`
   ).run(randomUUID(), ctx.raw.org.id, memberUser.id, role, nowIso());
+  recordAudit(db, ctx.raw.org.id, user.id, 'staff.invited', memberUser.id, role);
   return { ok: true };
 }
 
@@ -1628,6 +1957,12 @@ export function adminUpdatePlan(db, user, planId, input) {
   return readPlan(db, planId);
 }
 
+export function stockMovements(db, user, session) {
+  const ctx = orgContext(db, user, session);
+  assertReadable(ctx, 'inventory');
+  return { movements: listMovements(db, ctx.raw.org.id) };
+}
+
 export function adjustInventory(db, user, session, input) {
   const ctx = orgContext(db, user, session);
   assertFeature(ctx, 'inventory');
@@ -1667,4 +2002,149 @@ export function expireOwnTestSubscription(db, user, session) {
   if (!result.changes) throw new HttpError(404, 'Subscription not found.', 'NOT_FOUND');
   recordEvent(db, ctx.raw.org.id, null, 'development_expired', { email: user.email });
   return billingSummary(db, user, session);
+}
+
+function warehouseRows(db, orgId) {
+  return db.prepare(
+    `SELECT w.id, w.name, w.is_default, w.created_at,
+            COALESCE(SUM(s.qty), 0) AS units
+     FROM warehouses w
+     LEFT JOIN warehouse_stock s ON s.warehouse_id = w.id
+     WHERE w.organization_id = ?
+     GROUP BY w.id
+     ORDER BY w.is_default DESC, w.created_at`
+  ).all(orgId).map((row) => ({
+    id: row.id,
+    name: row.name,
+    isDefault: Boolean(row.is_default),
+    units: Number(row.units || 0),
+  }));
+}
+
+export function listWarehouses(db, user, session) {
+  const ctx = orgContext(db, user, session);
+  assertReadable(ctx, 'warehouses');
+  return { warehouses: warehouseRows(db, ctx.raw.org.id) };
+}
+
+export function createWarehouse(db, user, session, input) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'warehouses');
+  const name = str(input.name, 120);
+  if (!name) throw new HttpError(400, 'Warehouse name is required.', 'VALIDATION');
+  const orgId = ctx.raw.org.id;
+  const count = db.prepare('SELECT COUNT(*) AS n FROM warehouses WHERE organization_id = ?').get(orgId).n;
+  const cap = Number(ctx.limits.warehouses ?? 1);
+  if (count >= cap) throw new HttpError(403, 'This plan has reached its warehouse limit.', 'LIMIT_REACHED');
+  const id = randomUUID();
+  const ts = nowIso();
+  const isFirst = count === 0;
+  db.prepare(
+    'INSERT INTO warehouses (id, organization_id, name, is_default, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, orgId, name, isFirst ? 1 : 0, ts);
+  if (isFirst) {
+    const products = db.prepare('SELECT product_id, stock FROM inventory WHERE organization_id = ?').all(orgId);
+    const insert = db.prepare(
+      'INSERT INTO warehouse_stock (id, organization_id, warehouse_id, product_id, qty) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const product of products) insert.run(randomUUID(), orgId, id, product.product_id, Number(product.stock || 0));
+  }
+  recordAudit(db, orgId, user.id, 'warehouse.created', id, name);
+  return { warehouses: warehouseRows(db, orgId) };
+}
+
+export function transferStock(db, user, session, input) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'transfers');
+  const qty = Math.floor(Number(input.qty));
+  if (!Number.isFinite(qty) || qty < 1) throw new HttpError(400, 'Enter a quantity of at least 1.', 'VALIDATION');
+  const orgId = ctx.raw.org.id;
+  return withTransaction(db, () => {
+    const product = db.prepare('SELECT id, name FROM products WHERE id = ? AND organization_id = ?').get(input.productId, orgId);
+    if (!product) throw new HttpError(404, 'Product not found.', 'NOT_FOUND');
+    const from = db.prepare('SELECT * FROM warehouses WHERE id = ? AND organization_id = ?').get(input.fromWarehouseId, orgId);
+    const to = db.prepare('SELECT * FROM warehouses WHERE id = ? AND organization_id = ?').get(input.toWarehouseId, orgId);
+    if (!from || !to || from.id === to.id) throw new HttpError(400, 'Choose two different warehouses in this workspace.', 'VALIDATION');
+    const source = db.prepare('SELECT * FROM warehouse_stock WHERE warehouse_id = ? AND product_id = ?').get(from.id, product.id);
+    const onHand = Number(source?.qty || 0);
+    if (onHand < qty) throw new HttpError(400, `${product.name} has ${onHand} in ${from.name}.`, 'INSUFFICIENT_STOCK');
+    const ts = nowIso();
+    db.prepare('UPDATE warehouse_stock SET qty = ? WHERE id = ?').run(onHand - qty, source.id);
+    const dest = db.prepare('SELECT * FROM warehouse_stock WHERE warehouse_id = ? AND product_id = ?').get(to.id, product.id);
+    if (dest) db.prepare('UPDATE warehouse_stock SET qty = ? WHERE id = ?').run(Number(dest.qty || 0) + qty, dest.id);
+    else {
+      db.prepare(
+        'INSERT INTO warehouse_stock (id, organization_id, warehouse_id, product_id, qty) VALUES (?, ?, ?, ?, ?)'
+      ).run(randomUUID(), orgId, to.id, product.id, qty);
+    }
+    const total = db.prepare(
+      'SELECT COALESCE(SUM(qty), 0) AS n FROM warehouse_stock WHERE organization_id = ? AND product_id = ?'
+    ).get(orgId, product.id).n;
+    db.prepare('UPDATE inventory SET stock = ?, updated_at = ? WHERE product_id = ? AND organization_id = ?').run(total, ts, product.id, orgId);
+    const transferId = randomUUID();
+    db.prepare(
+      `INSERT INTO stock_transfers (id, organization_id, product_id, from_warehouse_id, to_warehouse_id, qty, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(transferId, orgId, product.id, from.id, to.id, qty, ts);
+    recordAudit(db, orgId, user.id, 'stock.transferred', transferId, `${qty} ${product.name}`);
+    return { transferId, warehouses: warehouseRows(db, orgId), products: listProducts(db, orgId) };
+  });
+}
+
+export function listBranches(db, user, session) {
+  const ctx = orgContext(db, user, session);
+  assertReadable(ctx, 'multiLocation');
+  return {
+    branches: db.prepare(
+      'SELECT id, name, location, created_at FROM branches WHERE organization_id = ? ORDER BY created_at'
+    ).all(ctx.raw.org.id).map((row) => ({ id: row.id, name: row.name, location: row.location || '' })),
+  };
+}
+
+export function createBranch(db, user, session, input) {
+  const ctx = orgContext(db, user, session);
+  assertFeature(ctx, 'multiLocation');
+  const name = str(input.name, 120);
+  if (!name) throw new HttpError(400, 'Branch name is required.', 'VALIDATION');
+  const orgId = ctx.raw.org.id;
+  const count = db.prepare('SELECT COUNT(*) AS n FROM branches WHERE organization_id = ?').get(orgId).n;
+  if (count >= Number(ctx.limits.locations ?? 1)) {
+    throw new HttpError(403, 'This plan has reached its branch limit.', 'LIMIT_REACHED');
+  }
+  const id = randomUUID();
+  db.prepare(
+    'INSERT INTO branches (id, organization_id, name, location, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(id, orgId, name, str(input.location, 120), nowIso());
+  recordAudit(db, orgId, user.id, 'branch.created', id, name);
+  return listBranches(db, user, session);
+}
+
+export function listAudit(db, user, session) {
+  const ctx = orgContext(db, user, session);
+  assertReadable(ctx, 'audit');
+  return {
+    events: db.prepare(
+      `SELECT id, action, entity, detail, created_at FROM audit_events
+       WHERE organization_id = ? ORDER BY created_at DESC LIMIT 50`
+    ).all(ctx.raw.org.id).map((row) => ({
+      id: row.id,
+      action: row.action,
+      entity: row.entity || '',
+      detail: row.detail || '',
+      createdAt: row.created_at,
+    })),
+  };
+}
+
+export function findByBarcode(db, user, session, code) {
+  const ctx = orgContext(db, user, session);
+  assertReadable(ctx, 'pos');
+  const barcode = str(code, 60);
+  if (!barcode) throw new HttpError(400, 'Enter a barcode.', 'VALIDATION');
+  const product = db.prepare(
+    'SELECT id FROM products WHERE organization_id = ? AND barcode = ?'
+  ).get(ctx.raw.org.id, barcode);
+  if (!product) throw new HttpError(404, 'No product in this workspace uses that barcode.', 'NOT_FOUND');
+  const match = listProducts(db, ctx.raw.org.id).find((item) => item.id === product.id);
+  return { product: match };
 }
