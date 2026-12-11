@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, ArrowRight, Banknote, BarChart3, Boxes, CreditCard, Quote, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
 import { api } from '../../lib/api';
+import WhatsAppButton from '../../components/marketing/WhatsAppButton';
 
 const MODULES = [
   { icon: Store, title: 'Sales management', body: 'Invoices, payment status, and a customer ledger that belongs only to your shop.' },
@@ -176,6 +177,7 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+      <WhatsAppButton />
     </main>
   );
 }

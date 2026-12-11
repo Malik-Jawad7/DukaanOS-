@@ -72,6 +72,7 @@ SMTP sends mail only when `SMTP_HOST` and `SMTP_FROM` are set. Development also 
 - Mail delivery is not connected.
 - Shop payments can be Cash, bank transfer, card, Easypaisa, JazzCash, or Raast. A receipt does not verify a payment.
 - Sales reject insufficient stock. Stock adjustments are stored per organization.
+- The landing page WhatsApp button opens `https://wa.me/923311367234` in a new tab. Set `WHATSAPP_ENABLED` to false in `src/components/marketing/WhatsAppButton.jsx` to show the “available soon” notice instead. No WhatsApp API is connected.
 
 ## Recent decisions
 
