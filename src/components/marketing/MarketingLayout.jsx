@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
 import LogoMark from '../brand/LogoMark';
+import WhatsAppButton from './WhatsAppButton';
 import { useApp } from '../../context/AppContext';
 import { destinationFor } from '../../lib/session';
 
@@ -81,6 +82,7 @@ export default function MarketingLayout() {
         </div>
       )}
       <Outlet />
+      <WhatsAppButton />
       <footer className="border-t border-slate-800 bg-[#0B1324] text-slate-300">
         <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 sm:grid-cols-2 lg:grid-cols-6">
           <div className="sm:col-span-2">
