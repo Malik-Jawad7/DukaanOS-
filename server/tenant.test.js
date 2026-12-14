@@ -636,6 +636,11 @@ test('sales refuse short stock and invoice status updates the customer balance',
 test('postgres migration enables row level security for every tenant table', () => {
   const sqlite = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   const postgres = readFileSync(new URL('../supabase/migrations/20261208000000_init.sql', import.meta.url), 'utf8');
+  const manual = readFileSync(new URL('../supabase/migrations/20261214000000_manual_payments.sql', import.meta.url), 'utf8');
+  assert.match(sqlite, /CREATE TABLE IF NOT EXISTS manual_payment_requests\b/);
+  assert.match(manual, /CREATE TABLE IF NOT EXISTS manual_payment_requests\b/i);
+  assert.match(manual, /ALTER TABLE manual_payment_requests ENABLE ROW LEVEL SECURITY/i);
+  assert.match(manual, /ALTER TABLE manual_payment_requests FORCE ROW LEVEL SECURITY/i);
   const tables = [
     'profiles',
     'organizations',
@@ -1017,4 +1022,160 @@ test('cross-site browser origin receives CORS and a secure session cookie', asyn
   assert.match(cookie, /Secure/i);
   assert.match(cookie, /Partitioned/i);
   delete process.env.APP_ORIGINS;
+});
+
+test('manual payment activates only after admin review and a single-use email code', async () => {
+  const { takeTestOtp } = await import('./manual-payments.js');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const payer = await verifiedUser('pay-now@shop.test', 'Pay Shop');
+  const selected = await payer.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
+  assert.equal(selected.status, 200);
+  const other = await verifiedUser('pay-other@shop.test', 'Other Shop');
+  await other.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
+
+  const submitted = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      referenceId: 'TXN-1001',
+      amountUsd: 1,
+      planId: 'business',
+      organizationId: 'someone-else',
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
+  });
+  assert.equal(submitted.status, 201);
+  assert.equal(submitted.json.request.status, 'pending');
+  assert.equal(submitted.json.request.planId, 'starter');
+  assert.equal(submitted.json.request.amountUsd, 30);
+  assert.equal(submitted.json.instructions.accountNumber, '03311367234');
+  assert.equal(JSON.stringify(submitted.json).includes('otp'), false);
+
+  const again = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: { referenceId: 'TXN-1002' },
+  });
+  assert.equal(again.status, 409);
+  assert.equal(again.json.code, 'PAYMENT_OPEN');
+  const switched = await payer.send('/api/billing/change', { method: 'POST', body: { planId: 'growth' } });
+  assert.equal(switched.status, 409);
+  assert.equal(switched.json.code, 'PAYMENT_OPEN');
+
+  const stolen = await other.send(`/api/billing/manual-payment/receipt/${submitted.json.request.id}`);
+  assert.equal(stolen.status, 404);
+  const selfApprove = await payer.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  assert.equal(selfApprove.status, 403);
+
+  const previousAdmins = process.env.PLATFORM_ADMIN_EMAILS;
+  process.env.PLATFORM_ADMIN_EMAILS = `${previousAdmins},pay-admin@shop.test`;
+  const admin = await verifiedUser('pay-admin@shop.test', 'Pay Admin');
+  const queue = await admin.send('/api/admin/payment-requests');
+  assert.equal(queue.status, 200);
+  const listed = queue.json.requests.find((item) => item.id === submitted.json.request.id);
+  assert.equal(listed.userEmail, 'pay-now@shop.test');
+  assert.equal(listed.amountUsd, 30);
+  assert.equal(listed.referenceId, 'TXN-1001');
+  const receipt = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/receipt`);
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.json.type, 'image/png');
+
+  const approved = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.request.status, 'approved');
+  assert.equal(approved.json.emailDelivered, false);
+  const code = takeTestOtp();
+  assert.match(code, /^\d{6}$/);
+  assert.equal(JSON.stringify(approved.json).includes(code), false);
+  const stillPending = await payer.send('/api/session');
+  assert.equal(stillPending.json.subscription.status, 'pending_payment');
+  const duplicate = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  assert.equal(duplicate.status, 409);
+
+  const wrong = await payer.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: code === '000000' ? '000001' : '000000' } });
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.json.code, 'OTP_INVALID');
+  const activated = await payer.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code } });
+  assert.equal(activated.status, 200);
+  assert.equal(activated.json.planId, 'starter');
+  const repeat = await payer.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code } });
+  assert.equal(repeat.status, 400);
+  const live = await payer.send('/api/session');
+  assert.equal(live.json.subscription.status, 'active');
+  assert.equal(live.json.subscription.planId, 'starter');
+  assert.equal(live.json.entitlements.expenses, true);
+  assert.equal(live.json.entitlements.purchases, false);
+  const blocked = await payer.send('/api/suppliers', { method: 'POST', body: { name: 'Still locked' } });
+  assert.equal(blocked.status, 403);
+
+  const rejectedUser = await verifiedUser('pay-reject@shop.test', 'Reject Shop');
+  await rejectedUser.send('/api/billing/select', { method: 'POST', body: { planId: 'growth' } });
+  const rejectSubmit = await rejectedUser.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: { referenceId: 'TXN-REJECT' },
+  });
+  assert.equal(rejectSubmit.json.request.amountUsd, 60);
+  const missingReason = await admin.send(`/api/admin/payment-requests/${rejectSubmit.json.request.id}/reject`, {
+    method: 'POST',
+    body: { reason: 'no' },
+  });
+  assert.equal(missingReason.status, 400);
+  const rejected = await admin.send(`/api/admin/payment-requests/${rejectSubmit.json.request.id}/reject`, {
+    method: 'POST',
+    body: { reason: 'Transfer was not found' },
+  });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.json.request.status, 'rejected');
+  const userView = await rejectedUser.send('/api/billing/manual-payment');
+  assert.equal(userView.json.request.status, 'rejected');
+  assert.equal(userView.json.request.rejectionReason, undefined);
+  const stillUnpaid = await rejectedUser.send('/api/session');
+  assert.equal(stillUnpaid.json.subscription.status, 'pending_payment');
+
+  const expiredUser = await verifiedUser('pay-expire@shop.test', 'Expire Shop');
+  await expiredUser.send('/api/billing/select', { method: 'POST', body: { planId: 'business' } });
+  const expireSubmit = await expiredUser.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: { referenceId: 'TXN-EXPIRE' },
+  });
+  await admin.send(`/api/admin/payment-requests/${expireSubmit.json.request.id}/approve`, { method: 'POST', body: {} });
+  const expiredCode = takeTestOtp();
+  await server.db.prepare('UPDATE manual_payment_requests SET otp_expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expireSubmit.json.request.id);
+  const expired = await expiredUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: expiredCode } });
+  assert.equal(expired.status, 400);
+  assert.equal(expired.json.code, 'OTP_EXPIRED');
+  const cooled = await expiredUser.send('/api/billing/manual-payment/resend', { method: 'POST', body: {} });
+  assert.equal(cooled.status, 429);
+  assert.equal(cooled.json.code, 'OTP_COOLDOWN');
+  await server.db.prepare('UPDATE manual_payment_requests SET otp_sent_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expireSubmit.json.request.id);
+  const resent = await expiredUser.send('/api/billing/manual-payment/resend', { method: 'POST', body: {} });
+  assert.equal(resent.status, 200);
+  assert.equal(resent.json.emailDelivered, false);
+  const freshCode = takeTestOtp();
+  assert.notEqual(freshCode, expiredCode);
+  const oldCode = await expiredUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: expiredCode } });
+  assert.equal(oldCode.status, 400);
+  const business = await expiredUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: freshCode } });
+  assert.equal(business.status, 200);
+  assert.equal(business.json.planId, 'business');
+  const businessSession = await expiredUser.send('/api/session');
+  assert.equal(businessSession.json.subscription.status, 'active');
+  assert.equal(businessSession.json.entitlements.staff, true);
+
+  const lockedUser = await verifiedUser('pay-lock@shop.test', 'Lock Shop');
+  await lockedUser.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
+  const lockSubmit = await lockedUser.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: { referenceId: 'TXN-LOCK' },
+  });
+  await admin.send(`/api/admin/payment-requests/${lockSubmit.json.request.id}/approve`, { method: 'POST', body: {} });
+  takeTestOtp();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const miss = await lockedUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: '111111' } });
+    assert.equal(miss.status, 400);
+  }
+  const locked = await lockedUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: '111111' } });
+  assert.equal(locked.status, 429);
+  assert.equal(locked.json.code, 'OTP_LOCKED');
+  const lockedSession = await lockedUser.send('/api/session');
+  assert.equal(lockedSession.json.subscription.status, 'pending_payment');
+  process.env.PLATFORM_ADMIN_EMAILS = previousAdmins;
 });

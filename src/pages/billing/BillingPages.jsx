@@ -41,7 +41,7 @@ export function PlansPage() {
       <div className="mx-auto max-w-6xl">
         <LogoMark />
         <h1 className="mt-8 font-display text-4xl font-bold">Choose a plan</h1>
-        <p className="mt-2 max-w-2xl text-slate-600">The trial starts immediately if this email has not used it. A paid plan stays pending until payment is confirmed on the server.</p>
+        <p className="mt-2 max-w-2xl text-slate-600">The free trial opens the dashboard with trial modules only. Starter, Growth, and Business stay locked until a platform admin verifies the transfer and you confirm the email code.</p>
         {error && <p className="mt-4 text-sm text-rose-600">{error}</p>}
         <div className="mt-8 grid gap-4 lg:grid-cols-4">
           {plans.map((plan) => (
@@ -53,7 +53,7 @@ export function PlansPage() {
                 {plan.highlights.slice(0, 6).map((item) => <li key={item}>{item}</li>)}
               </ul>
               <Button className="mt-5" disabled={pending === plan.id} onClick={() => choose(plan.id)}>
-                {pending === plan.id ? 'Working…' : plan.id === 'trial' ? 'Start free trial' : `Choose $${plan.priceUsd}`}
+                {pending === plan.id ? 'Working…' : plan.id === 'trial' ? 'Start free trial' : 'Pay now'}
               </Button>
             </article>
           ))}
@@ -63,39 +63,137 @@ export function PlansPage() {
   );
 }
 
+const PAYMENT_STATUS = {
+  pending: 'Pending',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  otp_pending: 'OTP Pending',
+  completed: 'Completed',
+};
+
+function readReceipt(file) {
+  return new Promise((resolve, reject) => {
+    if (!file) {
+      resolve(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, type: file.type, data: String(reader.result || '') });
+    reader.onerror = () => reject(new Error('The receipt could not be read.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function CheckoutPage() {
   const { auth, refreshSession } = useApp();
   const navigate = useNavigate();
+  const [view, setView] = useState(null);
   const [billing, setBilling] = useState(null);
+  const [referenceId, setReferenceId] = useState('');
+  const [receipt, setReceipt] = useState(null);
+  const [code, setCode] = useState('');
   const [phrase, setPhrase] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [copied, setCopied] = useState(false);
   const [pending, setPending] = useState(false);
-  const payment = billing?.history?.find((item) => item.status === 'pending');
+  const [ready, setReady] = useState(false);
+  const request = view?.request;
+  const instructions = view?.instructions;
+  const awaitingCode = request && ['approved', 'otp_pending'].includes(request.status);
+  const testPayment = billing?.history?.find((item) => item.status === 'pending');
+
+  const load = async () => {
+    const [manual, summary] = await Promise.all([
+      api('/api/billing/manual-payment'),
+      api('/api/billing'),
+    ]);
+    setView(manual);
+    setBilling(summary);
+  };
 
   useEffect(() => {
     if (!auth.user?.id) return undefined;
     let cancelled = false;
-    api('/api/billing')
-      .then((data) => {
-        if (!cancelled) setBilling(data);
-      })
+    load()
       .catch((err) => {
-        if (cancelled) return;
-        setError(err.code === 'UNAUTHENTICATED' ? 'Sign in required.' : err.message);
+        if (!cancelled) setError(err.code === 'UNAUTHENTICATED' ? 'Sign in required.' : err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setReady(true);
       });
     return () => {
       cancelled = true;
     };
   }, [auth.user?.id]);
 
-  const confirm = async (event) => {
+  const copyAccount = async () => {
+    await navigator.clipboard.writeText(instructions.accountNumber);
+    setCopied(true);
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setPending(true);
+    setError('');
+    setNotice('');
+    try {
+      const file = await readReceipt(receipt);
+      const result = await api('/api/billing/manual-payment', {
+        method: 'POST',
+        body: { referenceId, receipt: file },
+      });
+      setView((current) => ({ ...current, request: result.request, instructions: result.instructions }));
+      setNotice('Payment request submitted. It stays pending until a platform admin checks the transfer. Submitting a receipt does not activate the plan.');
+      setReferenceId('');
+      setReceipt(null);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const verify = async (event) => {
+    event.preventDefault();
+    setPending(true);
+    setError('');
+    try {
+      await api('/api/billing/manual-payment/otp', { method: 'POST', body: { code } });
+      const session = await refreshSession();
+      setNotice('Code accepted. Your plan is now active.');
+      navigate(session.organization?.onboardingCompleted ? '/dashboard' : '/onboarding');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const resend = async () => {
+    setPending(true);
+    setError('');
+    try {
+      const result = await api('/api/billing/manual-payment/resend', { method: 'POST', body: {} });
+      setView((current) => ({ ...current, request: result.request }));
+      setNotice(result.emailDelivered
+        ? 'A new code was sent to your registered email.'
+        : 'The payment stays approved. Email is not configured, so the new code could not be delivered.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const confirmTest = async (event) => {
     event.preventDefault();
     setPending(true);
     setError('');
     try {
       await api('/api/billing/test-confirm', {
         method: 'POST',
-        body: { paymentId: payment.id, acknowledgement: phrase },
+        body: { paymentId: testPayment.id, acknowledgement: phrase },
       });
       const session = await refreshSession();
       navigate(session.organization?.onboardingCompleted ? '/dashboard' : '/onboarding');
@@ -108,31 +206,110 @@ export function CheckoutPage() {
 
   return (
     <div className="min-h-screen bg-[#F7F6F3] px-4 py-10">
-      <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-6">
-        <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Test mode checkout</p>
-        <h1 className="mt-2 font-display text-3xl font-bold">Confirm payment</h1>
-        <p className="mt-2 text-sm text-slate-600">{billing?.payments?.message || auth.payments?.message || 'Paid plans activate only after server confirmation.'}</p>
-        {payment ? (
-          <p className="mt-4 text-sm">Pending {payment.planId} · ${payment.amountUsd} {payment.currency} · {payment.mode}</p>
-        ) : (
-          <p className="mt-4 text-sm text-slate-500">No pending payment. Choose a plan first.</p>
+      <div className="mx-auto max-w-lg space-y-4">
+        <section className="rounded-2xl border border-slate-200 bg-white p-6">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Subscription payment</p>
+          <h1 className="mt-2 font-display text-3xl font-bold">Pay now</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Transfer the amount below, then send the transaction reference. The plan activates only after an admin verifies the transfer and you enter the email code.
+          </p>
+          {instructions && (
+            <dl className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-[#F7F6F3] p-4 text-sm">
+              <div>
+                <dt className="text-slate-500">Plan</dt>
+                <dd className="font-semibold">{instructions.planName}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Amount due</dt>
+                <dd className="font-semibold">${instructions.amountUsd} {instructions.currency}</dd>
+              </div>
+              <div className="col-span-2">
+                <dt className="text-slate-500">{instructions.accountLabel}</dt>
+                <dd className="mt-1 flex items-center gap-2">
+                  <span className="font-mono text-base font-semibold">{instructions.accountNumber}</span>
+                  <button type="button" className="text-sm font-semibold text-emerald-700" onClick={copyAccount}>
+                    {copied ? 'Copied' : 'Copy'}
+                  </button>
+                </dd>
+              </div>
+            </dl>
+          )}
+          {instructions && <p className="mt-3 text-sm text-slate-600">{instructions.note}</p>}
+          {request && (
+            <p className="mt-4 text-sm">
+              Status: <span className="font-semibold">{PAYMENT_STATUS[request.status] || request.status}</span>
+              {request.referenceId ? ` · ${request.referenceId}` : ''}
+            </p>
+          )}
+          {notice && <p className="mt-3 text-sm text-emerald-800">{notice}</p>}
+          {error && <p className="mt-3 text-sm text-rose-600">{error}</p>}
+
+          {request?.status === 'completed' && (
+            <p className="mt-4 text-sm">This payment is complete. Your plan is active.</p>
+          )}
+          {request?.status === 'pending' && (
+            <p className="mt-4 text-sm text-slate-600">Submitted. This request cannot be edited. Payment has not been marked as received.</p>
+          )}
+          {request?.status === 'rejected' && (
+            <p className="mt-4 text-sm text-slate-600">This request was rejected. You can submit a new transfer below.</p>
+          )}
+
+          {awaitingCode && (
+            <form onSubmit={verify} className="mt-5 space-y-3">
+              <Field label="Email code" hint="Enter the 6-digit code sent to your registered email. It expires in 10 minutes.">
+                <input
+                  className={inputClass}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={code}
+                  onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={pending || code.length !== 6}>{pending ? 'Checking…' : 'Activate plan'}</Button>
+                <Button type="button" variant="secondary" disabled={pending} onClick={resend}>Resend code</Button>
+              </div>
+              {request.status === 'approved' && (
+                <p className="text-sm text-amber-800">The payment is approved, and the plan stays inactive until the email code is confirmed. If the email did not arrive, use Resend code after mail is configured.</p>
+              )}
+            </form>
+          )}
+
+          {(!request || ['rejected', 'completed'].includes(request.status)) && instructions && (
+            <form onSubmit={submit} className="mt-5 space-y-4">
+              <Field label="Transaction or reference ID">
+                <input className={inputClass} value={referenceId} onChange={(event) => setReferenceId(event.target.value)} required minLength={4} maxLength={80} autoComplete="off" />
+              </Field>
+              <Field label="Receipt or screenshot" hint="PNG, JPEG, WEBP, or PDF. Up to 1.5 MB.">
+                <input
+                  className={inputClass}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,application/pdf"
+                  onChange={(event) => setReceipt(event.target.files?.[0] || null)}
+                />
+              </Field>
+              <Button type="submit" disabled={pending}>{pending ? 'Submitting…' : 'Submit payment request'}</Button>
+            </form>
+          )}
+          {!ready && <p className="mt-4 text-sm text-slate-500">Loading payment details…</p>}
+          {ready && !instructions && !request && <p className="mt-4 text-sm text-slate-500">Choose Starter, Growth, or Business before paying. The free trial already includes the dashboard.</p>}
+          <div className="mt-5 flex gap-4 text-sm">
+            <Link to="/dashboard" className="font-semibold text-emerald-700">Open dashboard</Link>
+            <Link to="/plans" className="text-slate-600">Choose a different plan</Link>
+          </div>
+        </section>
+        {testPayment && billing?.payments?.mode !== 'live' && (
+          <details className="rounded-2xl border border-dashed border-slate-300 bg-white p-4 text-sm">
+            <summary className="cursor-pointer font-medium">Test confirmation</summary>
+            <form onSubmit={confirmTest} className="mt-3 space-y-3">
+              <Field label="Type CONFIRM TEST PAYMENT" hint="Records a labelled test payment. It does not charge a card.">
+                <input className={inputClass} value={phrase} onChange={(event) => setPhrase(event.target.value)} autoComplete="off" />
+              </Field>
+              <Button type="submit" variant="secondary" disabled={pending}>Submit test confirmation</Button>
+            </form>
+          </details>
         )}
-        {billing?.payments?.mode === 'live' || auth.payments?.mode === 'live' ? (
-          <p className="mt-4 text-sm text-slate-700">Live mode does not activate a plan from this page. Configure a provider and a signed webhook first.</p>
-        ) : payment && (
-          <form onSubmit={confirm} className="mt-6 space-y-4">
-            <Field label="Type CONFIRM TEST PAYMENT" hint="This records a labelled test payment. It does not charge a card.">
-              <input className={inputClass} value={phrase} onChange={(e) => setPhrase(e.target.value)} autoComplete="off" />
-            </Field>
-            {error && <p className="text-sm text-rose-600">{error}</p>}
-            <Button type="submit" disabled={pending}>{pending ? 'Checking…' : 'Submit test confirmation'}</Button>
-          </form>
-        )}
-        {error && !payment && <p className="mt-4 text-sm text-rose-600">{error}</p>}
-        <div className="mt-4 flex gap-4 text-sm">
-          <Link to="/dashboard" className="text-slate-600">View this plan's dashboard</Link>
-          <Link to="/plans" className="text-slate-600">Choose a different plan</Link>
-        </div>
       </div>
     </div>
   );
@@ -202,6 +379,9 @@ export function BillingPage() {
             <p className="text-xs uppercase tracking-wide text-slate-500">Current plan</p>
             <p className="mt-1 font-display text-2xl font-bold">{sub.planName}</p>
             <p className="text-sm text-slate-600">${sub.priceUsd}/month · {sub.status}</p>
+            {sub.status === 'pending_payment' && (
+              <Link to="/checkout" className="mt-4 inline-flex rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white">Pay now</Link>
+            )}
             {sub.status === 'trialing' && (
               <p className="mt-3 text-sm">Trial started {moneyDate(sub.trialStart)}. Expires {moneyDate(sub.trialEnd)}. {sub.daysLeft} day{sub.daysLeft === 1 ? '' : 's'} left.</p>
             )}
