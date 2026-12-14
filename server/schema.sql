@@ -398,11 +398,26 @@ CREATE TABLE IF NOT EXISTS manual_payment_requests (
   plan_id TEXT NOT NULL,
   amount_cents INTEGER NOT NULL,
   currency TEXT NOT NULL DEFAULT 'USD',
+  expected_amount REAL,
+  expected_currency TEXT NOT NULL DEFAULT 'USD',
+  reported_amount REAL,
+  reported_currency TEXT NOT NULL DEFAULT 'USD',
+  exchange_rate_used REAL,
+  amount_status TEXT NOT NULL DEFAULT 'exact',
   status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'otp_pending', 'completed')),
   reference_id TEXT NOT NULL,
+  sender_name TEXT,
+  sender_account TEXT,
+  recipient_entered TEXT,
+  payment_date TEXT,
+  receipt_status_claimed INTEGER NOT NULL DEFAULT 0,
   receipt_name TEXT,
   receipt_mime TEXT,
   receipt_data TEXT,
+  system_flags_json TEXT NOT NULL DEFAULT '[]',
+  admin_flags_json TEXT NOT NULL DEFAULT '[]',
+  admin_notes TEXT,
+  verification_checks_json TEXT,
   rejection_reason TEXT,
   reviewed_by TEXT,
   reviewed_at TEXT,
@@ -415,6 +430,18 @@ CREATE TABLE IF NOT EXISTS manual_payment_requests (
   completed_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS platform_payment_config (
+  id TEXT PRIMARY KEY,
+  account_holder_name TEXT NOT NULL DEFAULT '',
+  bank_provider TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',
+  supported_currency TEXT NOT NULL DEFAULT '',
+  usd_pkr_rate REAL,
+  updated_by TEXT,
+  updated_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_billing_org ON billing_payments(organization_id);
 CREATE INDEX IF NOT EXISTS idx_manual_payment_org ON manual_payment_requests(organization_id);
+CREATE INDEX IF NOT EXISTS idx_manual_payment_ref ON manual_payment_requests(reference_id);

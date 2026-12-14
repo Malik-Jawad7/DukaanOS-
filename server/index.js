@@ -61,12 +61,15 @@ import { HttpError, appOrigin } from './security.js';
 import {
   adminReceipt,
   approveManualPayment,
+  flagManualPayment,
+  getPaymentSettings,
   listManualPayments,
   manualPaymentView,
   ownReceipt,
   rejectManualPayment,
   resendManualOtp,
   submitManualPayment,
+  updatePaymentSettings,
   verifyManualOtp,
 } from './manual-payments.js';
 
@@ -343,10 +346,20 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 200, await manualPaymentView(db, auth.user, auth.session));
 
   params = match('POST', '/api/billing/manual-payment', req);
-  if (params) return send(res, 201, await submitManualPayment(db, auth.user, auth.session, body));
+  if (params) {
+    if (!rateLimit(`manual-pay:${auth.user.id}`, loose * 2, 15 * 60 * 1000)) {
+      throw new HttpError(429, 'Too many payment submissions. Try again later.', 'RATE_LIMIT');
+    }
+    return send(res, 201, await submitManualPayment(db, auth.user, auth.session, body));
+  }
 
   params = match('POST', '/api/billing/manual-payment/otp', req);
-  if (params) return send(res, 200, await verifyManualOtp(db, auth.user, auth.session, body.code));
+  if (params) {
+    if (!rateLimit(`manual-otp:${auth.user.id}`, loose * 3, 15 * 60 * 1000)) {
+      throw new HttpError(429, 'Too many code attempts. Try again later.', 'RATE_LIMIT');
+    }
+    return send(res, 200, await verifyManualOtp(db, auth.user, auth.session, body.code));
+  }
 
   params = match('POST', '/api/billing/manual-payment/resend', req);
   if (params) return send(res, 200, await resendManualOtp(db, auth.user, auth.session));
@@ -471,14 +484,23 @@ async function route(req, res, db, rawBody) {
   params = match('PATCH', '/api/admin/plans/:id', req);
   if (params) return send(res, 200, { plan: await adminUpdatePlan(db, auth.user, params.id, body) });
 
+  params = match('GET', '/api/admin/payment-settings', req);
+  if (params) return send(res, 200, await getPaymentSettings(db, auth.user));
+
+  params = match('PATCH', '/api/admin/payment-settings', req);
+  if (params) return send(res, 200, await updatePaymentSettings(db, auth.user, body));
+
   params = match('GET', '/api/admin/payment-requests', req);
   if (params) return send(res, 200, await listManualPayments(db, auth.user));
 
+  params = match('POST', '/api/admin/payment-requests/:id/flags', req);
+  if (params) return send(res, 200, await flagManualPayment(db, auth.user, params.id, body));
+
   params = match('POST', '/api/admin/payment-requests/:id/approve', req);
-  if (params) return send(res, 200, await approveManualPayment(db, auth.user, params.id));
+  if (params) return send(res, 200, await approveManualPayment(db, auth.user, params.id, body));
 
   params = match('POST', '/api/admin/payment-requests/:id/reject', req);
-  if (params) return send(res, 200, await rejectManualPayment(db, auth.user, params.id, body.reason));
+  if (params) return send(res, 200, await rejectManualPayment(db, auth.user, params.id, body));
 
   params = match('GET', '/api/admin/payment-requests/:id/receipt', req);
   if (params) return send(res, 200, await adminReceipt(db, auth.user, params.id));

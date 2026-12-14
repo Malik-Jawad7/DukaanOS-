@@ -637,10 +637,15 @@ test('postgres migration enables row level security for every tenant table', () 
   const sqlite = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
   const postgres = readFileSync(new URL('../supabase/migrations/20261208000000_init.sql', import.meta.url), 'utf8');
   const manual = readFileSync(new URL('../supabase/migrations/20261214000000_manual_payments.sql', import.meta.url), 'utf8');
+  const security = readFileSync(new URL('../supabase/migrations/20261215000000_payment_verification_security.sql', import.meta.url), 'utf8');
   assert.match(sqlite, /CREATE TABLE IF NOT EXISTS manual_payment_requests\b/);
+  assert.match(sqlite, /CREATE TABLE IF NOT EXISTS platform_payment_config\b/);
   assert.match(manual, /CREATE TABLE IF NOT EXISTS manual_payment_requests\b/i);
   assert.match(manual, /ALTER TABLE manual_payment_requests ENABLE ROW LEVEL SECURITY/i);
   assert.match(manual, /ALTER TABLE manual_payment_requests FORCE ROW LEVEL SECURITY/i);
+  assert.match(security, /CREATE TABLE IF NOT EXISTS platform_payment_config\b/i);
+  assert.match(security, /ALTER TABLE platform_payment_config ENABLE ROW LEVEL SECURITY/i);
+  assert.match(security, /ALTER TABLE platform_payment_config FORCE ROW LEVEL SECURITY/i);
   const tables = [
     'profiles',
     'organizations',
@@ -1024,35 +1029,241 @@ test('cross-site browser origin receives CORS and a secure session cookie', asyn
   delete process.env.APP_ORIGINS;
 });
 
-test('manual payment activates only after admin review and a single-use email code', async () => {
+test('manual payment enforces recipient config, FX rate, amount/receipt/duplicate validation, admin checklist, and single-use OTP', async () => {
   const { takeTestOtp } = await import('./manual-payments.js');
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const fakePng = Buffer.from('not-actually-a-png-file-payload-1234567890').toString('base64');
+  const validChecks = {
+    bankRecordVerified: true,
+    amountVerified: true,
+    recipientVerified: true,
+    referenceVerified: true,
+    receiptVerified: true,
+  };
+
   const payer = await verifiedUser('pay-now@shop.test', 'Pay Shop');
   const selected = await payer.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
   assert.equal(selected.status, 200);
   const other = await verifiedUser('pay-other@shop.test', 'Other Shop');
   await other.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
 
+  // Unconfigured recipient details block customer payment submission.
+  const unconfiguredView = await payer.send('/api/billing/manual-payment');
+  assert.equal(unconfiguredView.status, 200);
+  assert.equal(unconfiguredView.json.instructions.configured, false);
+  const blockedUnconfigured = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'USD',
+      reportedAmount: 30,
+      referenceId: 'TXN-UNCONFIGURED',
+      senderName: 'Ali Khan',
+      senderAccount: '03001112233',
+      recipientEntered: '03311367234',
+      paymentDate: '2026-12-15T00:00',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
+  });
+  assert.equal(blockedUnconfigured.status, 503);
+  assert.equal(blockedUnconfigured.json.code, 'PAYMENT_CONFIG_INCOMPLETE');
+
+  const previousAdmins = process.env.PLATFORM_ADMIN_EMAILS;
+  process.env.PLATFORM_ADMIN_EMAILS = `${previousAdmins},pay-admin@shop.test`;
+  const admin = await verifiedUser('pay-admin@shop.test', 'Pay Admin');
+
+  // Non-admin cannot configure payment settings.
+  const deniedSettings = await payer.send('/api/admin/payment-settings', {
+    method: 'PATCH',
+    body: {
+      accountHolderName: 'Attacker',
+      bankProvider: 'FakeBank',
+      accountNumber: '11112222',
+      supportedCurrency: 'PKR',
+    },
+  });
+  assert.equal(deniedSettings.status, 403);
+
+  // Admin configures recipient details WITHOUT PKR exchange rate first.
+  const savedWithoutRate = await admin.send('/api/admin/payment-settings', {
+    method: 'PATCH',
+    body: {
+      accountHolderName: 'Malik Jawad',
+      bankProvider: 'Meezan Bank',
+      accountNumber: 'PK36MEZN0002810104567890',
+      supportedCurrency: 'USD, PKR',
+      usdPkrRate: null,
+    },
+  });
+  assert.equal(savedWithoutRate.status, 200);
+  assert.equal(savedWithoutRate.json.settings.configured, true);
+  assert.equal(savedWithoutRate.json.settings.pkrConfigured, false);
+
+  // PKR payment must be rejected until a transparent exchange rate is configured.
+  const pkrWithoutRate = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
+      referenceId: 'TXN-NO-RATE',
+      senderName: 'Ali Khan',
+      senderAccount: '03001112233',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:00',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
+  });
+  assert.equal(pkrWithoutRate.status, 400);
+  assert.equal(pkrWithoutRate.json.code, 'EXCHANGE_RATE_NOT_CONFIGURED');
+
+  // Admin configures transparent USD -> PKR rate.
+  const savedWithRate = await admin.send('/api/admin/payment-settings', {
+    method: 'PATCH',
+    body: {
+      accountHolderName: 'Malik Jawad',
+      bankProvider: 'Meezan Bank',
+      accountNumber: 'PK36MEZN0002810104567890',
+      supportedCurrency: 'USD, PKR',
+      usdPkrRate: 280,
+    },
+  });
+  assert.equal(savedWithRate.status, 200);
+  assert.equal(savedWithRate.json.settings.pkrConfigured, true);
+
+  // Fake magic bytes or missing receipt are rejected.
+  const badMagic = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
+      referenceId: 'TXN-BAD-MAGIC',
+      senderName: 'Ali Khan',
+      senderAccount: '03001112233',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:00',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'fake.png', type: 'image/png', data: fakePng },
+    },
+  });
+  assert.equal(badMagic.status, 400);
+
+  const missingReceipt = await payer.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
+      referenceId: 'TXN-NO-RECEIPT',
+      senderName: 'Ali Khan',
+      senderAccount: '03001112233',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:00',
+      receiptConfirmedSuccess: true,
+    },
+  });
+  assert.equal(missingReceipt.status, 400);
+  assert.equal(missingReceipt.json.code, 'RECEIPT_REQUIRED');
+
+  // Underpayment + wrong recipient are auto-flagged and blocked from admin approval.
+  const underpaidUser = await verifiedUser('pay-under@shop.test', 'Under Shop');
+  await underpaidUser.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
+  const underpaid = await underpaidUser.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 5000,
+      referenceId: 'TXN-UNDER-1',
+      senderName: 'Bilal',
+      senderAccount: '03005556677',
+      recipientEntered: 'WRONG-ACCOUNT-999',
+      paymentDate: '2026-12-15T00:00',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
+  });
+  assert.equal(underpaid.status, 201);
+  assert.equal(underpaid.json.request.amountStatus, 'underpayment');
+  assert.equal(underpaid.json.request.expectedAmount, 8400);
+  assert.equal(underpaid.json.request.flags.includes('underpayment'), true);
+  assert.equal(underpaid.json.request.flags.includes('wrong_recipient'), true);
+
+  const approveFlagged = await admin.send(`/api/admin/payment-requests/${underpaid.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
+  assert.equal(approveFlagged.status, 409);
+  assert.equal(approveFlagged.json.code, 'PAYMENT_FLAGGED');
+
+  // Rejecting the flagged underpayment works cleanly.
+  const rejectFlagged = await admin.send(`/api/admin/payment-requests/${underpaid.json.request.id}/reject`, {
+    method: 'POST',
+    body: { reason: 'Underpayment and wrong recipient account' },
+  });
+  assert.equal(rejectFlagged.status, 200);
+
+  // Valid exact PKR submission for Starter ($30 * 280 = 8400 PKR).
   const submitted = await payer.send('/api/billing/manual-payment', {
     method: 'POST',
     body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
       referenceId: 'TXN-1001',
-      amountUsd: 1,
       planId: 'business',
       organizationId: 'someone-else',
+      senderName: 'Pay Shop Owner',
+      senderAccount: '03001234567',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:10',
+      receiptConfirmedSuccess: true,
       receipt: { name: 'receipt.png', type: 'image/png', data: png },
     },
   });
   assert.equal(submitted.status, 201);
   assert.equal(submitted.json.request.status, 'pending');
   assert.equal(submitted.json.request.planId, 'starter');
-  assert.equal(submitted.json.request.amountUsd, 30);
-  assert.equal(submitted.json.instructions.accountNumber, '03311367234');
+  assert.equal(submitted.json.request.expectedAmount, 8400);
+  assert.equal(submitted.json.request.reportedAmount, 8400);
+  assert.equal(submitted.json.request.amountStatus, 'exact');
+  assert.equal(submitted.json.instructions.accountNumber, 'PK36MEZN0002810104567890');
+  assert.equal(submitted.json.instructions.accountHolderName, 'Malik Jawad');
+  assert.equal(submitted.json.instructions.bankProvider, 'Meezan Bank');
   assert.equal(JSON.stringify(submitted.json).includes('otp'), false);
+
+  // Submitting does NOT activate the subscription.
+  const beforeApprovalSession = await payer.send('/api/session');
+  assert.equal(beforeApprovalSession.json.subscription.status, 'pending_payment');
+
+  // Duplicate transaction ID from another workspace is rejected.
+  const duplicateRefAttempt = await other.send('/api/billing/manual-payment', {
+    method: 'POST',
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
+      referenceId: 'txn-1001',
+      senderName: 'Other User',
+      senderAccount: '03009998877',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:12',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
+  });
+  assert.equal(duplicateRefAttempt.status, 409);
+  assert.equal(duplicateRefAttempt.json.code, 'DUPLICATE_REFERENCE');
 
   const again = await payer.send('/api/billing/manual-payment', {
     method: 'POST',
-    body: { referenceId: 'TXN-1002' },
+    body: {
+      paymentCurrency: 'PKR',
+      reportedAmount: 8400,
+      referenceId: 'TXN-1002',
+      senderName: 'Pay Shop Owner',
+      senderAccount: '03001234567',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:15',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
   });
   assert.equal(again.status, 409);
   assert.equal(again.json.code, 'PAYMENT_OPEN');
@@ -1062,23 +1273,36 @@ test('manual payment activates only after admin review and a single-use email co
 
   const stolen = await other.send(`/api/billing/manual-payment/receipt/${submitted.json.request.id}`);
   assert.equal(stolen.status, 404);
-  const selfApprove = await payer.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  const selfApprove = await payer.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
   assert.equal(selfApprove.status, 403);
 
-  const previousAdmins = process.env.PLATFORM_ADMIN_EMAILS;
-  process.env.PLATFORM_ADMIN_EMAILS = `${previousAdmins},pay-admin@shop.test`;
-  const admin = await verifiedUser('pay-admin@shop.test', 'Pay Admin');
   const queue = await admin.send('/api/admin/payment-requests');
   assert.equal(queue.status, 200);
   const listed = queue.json.requests.find((item) => item.id === submitted.json.request.id);
   assert.equal(listed.userEmail, 'pay-now@shop.test');
   assert.equal(listed.amountUsd, 30);
+  assert.equal(listed.reportedAmount, 8400);
+  assert.equal(listed.reportedCurrency, 'PKR');
   assert.equal(listed.referenceId, 'TXN-1001');
   const receipt = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/receipt`);
   assert.equal(receipt.status, 200);
   assert.equal(receipt.json.type, 'image/png');
 
-  const approved = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  // Admin cannot approve without completing bank/provider verification checklist.
+  const uncheckedApprove = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, {
+    method: 'POST',
+    body: {},
+  });
+  assert.equal(uncheckedApprove.status, 400);
+  assert.equal(uncheckedApprove.json.code, 'VERIFICATION_CHECKS_REQUIRED');
+
+  const approved = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
   assert.equal(approved.status, 200);
   assert.equal(approved.json.request.status, 'approved');
   assert.equal(approved.json.emailDelivered, false);
@@ -1087,7 +1311,10 @@ test('manual payment activates only after admin review and a single-use email co
   assert.equal(JSON.stringify(approved.json).includes(code), false);
   const stillPending = await payer.send('/api/session');
   assert.equal(stillPending.json.subscription.status, 'pending_payment');
-  const duplicate = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, { method: 'POST', body: {} });
+  const duplicate = await admin.send(`/api/admin/payment-requests/${submitted.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
   assert.equal(duplicate.status, 409);
 
   const wrong = await payer.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: code === '000000' ? '000001' : '000000' } });
@@ -1110,9 +1337,28 @@ test('manual payment activates only after admin review and a single-use email co
   await rejectedUser.send('/api/billing/select', { method: 'POST', body: { planId: 'growth' } });
   const rejectSubmit = await rejectedUser.send('/api/billing/manual-payment', {
     method: 'POST',
-    body: { referenceId: 'TXN-REJECT' },
+    body: {
+      paymentCurrency: 'USD',
+      reportedAmount: 60,
+      referenceId: 'TXN-REJECT',
+      senderName: 'Reject Owner',
+      senderAccount: '03007778899',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:20',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
   });
   assert.equal(rejectSubmit.json.request.amountUsd, 60);
+
+  // Admin can flag suspicious details on a pending request.
+  const flagged = await admin.send(`/api/admin/payment-requests/${rejectSubmit.json.request.id}/flags`, {
+    method: 'POST',
+    body: { flags: ['suspicious_details'], notes: 'Bank trace not found' },
+  });
+  assert.equal(flagged.status, 200);
+  assert.equal(flagged.json.adminFlags.includes('suspicious_details'), true);
+
   const missingReason = await admin.send(`/api/admin/payment-requests/${rejectSubmit.json.request.id}/reject`, {
     method: 'POST',
     body: { reason: 'no' },
@@ -1134,9 +1380,22 @@ test('manual payment activates only after admin review and a single-use email co
   await expiredUser.send('/api/billing/select', { method: 'POST', body: { planId: 'business' } });
   const expireSubmit = await expiredUser.send('/api/billing/manual-payment', {
     method: 'POST',
-    body: { referenceId: 'TXN-EXPIRE' },
+    body: {
+      paymentCurrency: 'USD',
+      reportedAmount: 100,
+      referenceId: 'TXN-EXPIRE',
+      senderName: 'Expire Owner',
+      senderAccount: '03004445566',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:25',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
   });
-  await admin.send(`/api/admin/payment-requests/${expireSubmit.json.request.id}/approve`, { method: 'POST', body: {} });
+  await admin.send(`/api/admin/payment-requests/${expireSubmit.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
   const expiredCode = takeTestOtp();
   await server.db.prepare('UPDATE manual_payment_requests SET otp_expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', expireSubmit.json.request.id);
   const expired = await expiredUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: expiredCode } });
@@ -1164,9 +1423,22 @@ test('manual payment activates only after admin review and a single-use email co
   await lockedUser.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
   const lockSubmit = await lockedUser.send('/api/billing/manual-payment', {
     method: 'POST',
-    body: { referenceId: 'TXN-LOCK' },
+    body: {
+      paymentCurrency: 'USD',
+      reportedAmount: 30,
+      referenceId: 'TXN-LOCK',
+      senderName: 'Lock Owner',
+      senderAccount: '03003334455',
+      recipientEntered: 'PK36MEZN0002810104567890',
+      paymentDate: '2026-12-15T00:30',
+      receiptConfirmedSuccess: true,
+      receipt: { name: 'receipt.png', type: 'image/png', data: png },
+    },
   });
-  await admin.send(`/api/admin/payment-requests/${lockSubmit.json.request.id}/approve`, { method: 'POST', body: {} });
+  await admin.send(`/api/admin/payment-requests/${lockSubmit.json.request.id}/approve`, {
+    method: 'POST',
+    body: { checks: validChecks },
+  });
   takeTestOtp();
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const miss = await lockedUser.send('/api/billing/manual-payment/otp', { method: 'POST', body: { code: '111111' } });
