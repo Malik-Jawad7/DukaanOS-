@@ -686,6 +686,15 @@ async function activatePayment(db, payment, source) {
   return { already: false, paymentId: payment.id, planId: plan.id };
 }
 
+async function assertNoOpenManualPayment(db, orgId) {
+  const open = await db.prepare(
+    `SELECT id FROM manual_payment_requests WHERE organization_id = ? AND status IN ('pending', 'approved', 'otp_pending')`
+  ).get(orgId);
+  if (open) {
+    throw new HttpError(409, 'A payment request is already open. Wait for review before changing the plan.', 'PAYMENT_OPEN');
+  }
+}
+
 export async function selectPlan(db, user, session, planId) {
   if (!user.email_verified_at) {
     throw new HttpError(403, 'Verify your email before choosing a plan.', 'EMAIL_UNVERIFIED');
@@ -703,6 +712,7 @@ export async function selectPlan(db, user, session, planId) {
       org = await createOrganization(db, user, parseJson(user.signup_draft, {}));
     }
     await db.prepare('UPDATE sessions SET active_organization_id = ? WHERE user_id = ?').run(org.id, user.id);
+    await assertNoOpenManualPayment(db, org.id);
     let sub = await db.prepare('SELECT * FROM subscriptions WHERE organization_id = ?').get(org.id);
     sub = await refreshSubscription(db, sub);
 
@@ -840,6 +850,7 @@ export async function changePlan(db, user, session, planId) {
   }
   const sub = ctx.raw.subscription;
   if (!sub) throw new HttpError(409, 'Choose a plan first.', 'NO_SUBSCRIPTION');
+  await assertNoOpenManualPayment(db, ctx.raw.org.id);
   if (plan.id === sub.plan_id && sub.status === 'active') {
     throw new HttpError(400, 'That is already the current plan.', 'SAME_PLAN');
   }

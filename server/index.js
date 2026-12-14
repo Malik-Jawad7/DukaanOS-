@@ -58,6 +58,17 @@ import {
   workspaceBundle,
 } from './domain.js';
 import { HttpError, appOrigin } from './security.js';
+import {
+  adminReceipt,
+  approveManualPayment,
+  listManualPayments,
+  manualPaymentView,
+  ownReceipt,
+  rejectManualPayment,
+  resendManualOtp,
+  submitManualPayment,
+  verifyManualOtp,
+} from './manual-payments.js';
 
 const COOKIE = 'dukaanos_session';
 
@@ -116,7 +127,7 @@ function readBody(req) {
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 1_000_000) {
+      if (size > 2_200_000) {
         reject(new HttpError(413, 'Request is too large.', 'TOO_LARGE'));
         req.destroy();
         return;
@@ -328,6 +339,21 @@ async function route(req, res, db, rawBody) {
   params = match('GET', '/api/billing', req);
   if (params) return send(res, 200, await billingSummary(db, auth.user, auth.session));
 
+  params = match('GET', '/api/billing/manual-payment', req);
+  if (params) return send(res, 200, await manualPaymentView(db, auth.user, auth.session));
+
+  params = match('POST', '/api/billing/manual-payment', req);
+  if (params) return send(res, 201, await submitManualPayment(db, auth.user, auth.session, body));
+
+  params = match('POST', '/api/billing/manual-payment/otp', req);
+  if (params) return send(res, 200, await verifyManualOtp(db, auth.user, auth.session, body.code));
+
+  params = match('POST', '/api/billing/manual-payment/resend', req);
+  if (params) return send(res, 200, await resendManualOtp(db, auth.user, auth.session));
+
+  params = match('GET', '/api/billing/manual-payment/receipt/:id', req);
+  if (params) return send(res, 200, await ownReceipt(db, auth.user, auth.session, params.id));
+
   params = match('POST', '/api/onboarding', req);
   if (params) return send(res, 200, await completeOnboarding(db, auth.user, auth.session, body));
 
@@ -444,6 +470,18 @@ async function route(req, res, db, rawBody) {
 
   params = match('PATCH', '/api/admin/plans/:id', req);
   if (params) return send(res, 200, { plan: await adminUpdatePlan(db, auth.user, params.id, body) });
+
+  params = match('GET', '/api/admin/payment-requests', req);
+  if (params) return send(res, 200, await listManualPayments(db, auth.user));
+
+  params = match('POST', '/api/admin/payment-requests/:id/approve', req);
+  if (params) return send(res, 200, await approveManualPayment(db, auth.user, params.id));
+
+  params = match('POST', '/api/admin/payment-requests/:id/reject', req);
+  if (params) return send(res, 200, await rejectManualPayment(db, auth.user, params.id, body.reason));
+
+  params = match('GET', '/api/admin/payment-requests/:id/receipt', req);
+  if (params) return send(res, 200, await adminReceipt(db, auth.user, params.id));
 
   throw new HttpError(404, 'Not found.', 'NOT_FOUND');
 }

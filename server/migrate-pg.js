@@ -5,8 +5,10 @@ import pg from 'pg';
 import { describeTarget, poolConfig, scrub, splitSql } from './pg-sql.js';
 
 const { Pool } = pg;
-const MIGRATION_ID = '20261208000000';
-const migrationSql = readFileSync(new URL('../supabase/migrations/20261208000000_init.sql', import.meta.url), 'utf8');
+const MIGRATIONS = [
+  { id: '20261208000000', file: '../supabase/migrations/20261208000000_init.sql' },
+  { id: '20261214000000', file: '../supabase/migrations/20261214000000_manual_payments.sql' },
+];
 const SMOKE_SCHEMA = /^dukaanos_smoke_[0-9a-f]+$/;
 
 // Applies the existing Postgres migration once. A second run only checks
@@ -33,17 +35,19 @@ export async function migrate(databaseUrl, options = {}) {
           applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )`
       );
-      const existing = await client.query('SELECT id FROM schema_migrations WHERE id = $1', [MIGRATION_ID]);
-      if (existing.rows[0]) {
-        await client.query('COMMIT');
-        return { applied: false, id: MIGRATION_ID };
+      let appliedId = '';
+      for (const migration of MIGRATIONS) {
+        const existing = await client.query('SELECT id FROM schema_migrations WHERE id = $1', [migration.id]);
+        if (existing.rows[0]) continue;
+        const sql = readFileSync(new URL(migration.file, import.meta.url), 'utf8');
+        for (const statement of splitSql(sql)) {
+          await client.query(statement);
+        }
+        await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [migration.id]);
+        if (!appliedId) appliedId = migration.id;
       }
-      for (const statement of splitSql(migrationSql)) {
-        await client.query(statement);
-      }
-      await client.query('INSERT INTO schema_migrations (id) VALUES ($1)', [MIGRATION_ID]);
       await client.query('COMMIT');
-      return { applied: true, id: MIGRATION_ID };
+      return { applied: Boolean(appliedId), id: appliedId || MIGRATIONS[0].id };
     } catch (error) {
       try {
         await client.query('ROLLBACK');
@@ -70,7 +74,7 @@ if (invokedDirectly) {
       const target = describeTarget(databaseUrl);
       console.log(result.applied
         ? `Applied migration ${result.id} to ${target}.`
-        : `Migration ${result.id} was already applied on ${target}.`);
+        : `Migrations were already applied on ${target}.`);
     })
     .catch((error) => {
       console.error(scrub(error?.message || error));

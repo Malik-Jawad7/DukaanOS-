@@ -68,8 +68,8 @@ SMTP sends mail only when `SMTP_HOST` and `SMTP_FROM` are set. Development also 
 - Sign-in waits for `/api/session`. It does not send the browser to `/dashboard` without a verified user. A new workspace has no products, sales, or customers until that business adds them. Existing saved workspaces are left in the database.
 - The public Vercel site is still website-only until the Node API is deployed and `VITE_API_BASE` is set.
 - Postgres is implemented behind `DATABASE_URL` after `npm run db:migrate`. No hosted database is connected, and SnapDeploy is not configured.
-- Recurring card capture needs a real provider and webhook secret. Until then, paid activation is test-mode or webhook-only.
-- Mail delivery is not connected.
+- Paid plans use Pay Now. The server prices the plan, stores a pending manual request, and activates only after a platform admin approves the transfer and the user enters a one-time email code. The free trial still opens the dashboard with trial modules only. Test confirmation and the signed webhook remain available. No card gateway is connected.
+- Mail delivery is not connected. Approval still records the payment as approved, and the plan stays inactive until the code is delivered and entered.
 - Shop payments can be Cash, bank transfer, card, Easypaisa, JazzCash, or Raast. A receipt does not verify a payment.
 - Sales reject insufficient stock. Stock adjustments are stored per organization.
 - The public site WhatsApp button opens `https://wa.me/923311367234` in a new tab. It is mounted once in the marketing layout, so Home, Features, Solutions, Pricing, About, and Contact share it. Set `WHATSAPP_ENABLED` to false in `src/components/marketing/WhatsAppButton.jsx` to show the “available soon” notice instead. No WhatsApp API is connected.
@@ -88,6 +88,7 @@ SMTP sends mail only when `SMTP_HOST` and `SMTP_FROM` are set. Development also 
 - 2026-12-10: The Vercel site is still the static stub. Production signup needs a separate Node host, a new SQLite file, and `VITE_API_BASE` set before the frontend build. Cross-site session cookies are `Partitioned`.
 - 2026-12-11: SQLite remains the default. `DATABASE_URL` selects Postgres, transactions use a dedicated pool client, and `npm run db:migrate` applies the existing SQL file once.
 - 2026-12-11: Dashboard totals come from the signed-in workspace. A sale can override the selling price. A purchase can add extra charges and can wait to receive stock. No new tables.
+- 2026-12-14: Manual subscription payments live in `manual_payment_requests`. `npm run db:migrate` applies that table after the original schema. The activation code is stored as a hash and is not returned by the API.
 
 ## Production API
 
