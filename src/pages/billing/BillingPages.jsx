@@ -64,17 +64,39 @@ export function PlansPage() {
 }
 
 const PAYMENT_STATUS = {
-  pending: 'Pending',
-  approved: 'Approved',
+  pending: 'Pending verification',
+  approved: 'Approved — awaiting email OTP',
   rejected: 'Rejected',
   otp_pending: 'OTP Pending',
   completed: 'Completed',
 };
 
+const FLAG_LABELS = {
+  amount_mismatch: 'Amount mismatch',
+  underpayment: 'Underpayment',
+  overpayment: 'Overpayment',
+  currency_mismatch: 'Currency mismatch',
+  wrong_recipient: 'Wrong recipient',
+  duplicate_reference: 'Duplicate reference',
+  incomplete_receipt: 'Incomplete receipt',
+  suspicious_details: 'Suspicious details',
+};
+
+const MAX_RECEIPT_BYTES = 1_500_000;
+const ALLOWED_RECEIPT_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
+
 function readReceipt(file) {
   return new Promise((resolve, reject) => {
     if (!file) {
       resolve(null);
+      return;
+    }
+    if (!ALLOWED_RECEIPT_TYPES.has(file.type)) {
+      reject(new Error('Upload a PNG, JPEG, WEBP, or PDF receipt.'));
+      return;
+    }
+    if (file.size < 32 || file.size > MAX_RECEIPT_BYTES) {
+      reject(new Error('The receipt must be between 32 bytes and 1.5 MB.'));
       return;
     }
     const reader = new FileReader();
@@ -89,7 +111,14 @@ export function CheckoutPage() {
   const navigate = useNavigate();
   const [view, setView] = useState(null);
   const [billing, setBilling] = useState(null);
+  const [paymentCurrency, setPaymentCurrency] = useState('USD');
+  const [reportedAmount, setReportedAmount] = useState('');
   const [referenceId, setReferenceId] = useState('');
+  const [senderName, setSenderName] = useState('');
+  const [senderAccount, setSenderAccount] = useState('');
+  const [recipientEntered, setRecipientEntered] = useState('');
+  const [paymentDate, setPaymentDate] = useState('');
+  const [receiptConfirmedSuccess, setReceiptConfirmedSuccess] = useState(false);
   const [receipt, setReceipt] = useState(null);
   const [code, setCode] = useState('');
   const [phrase, setPhrase] = useState('');
@@ -110,6 +139,11 @@ export function CheckoutPage() {
     ]);
     setView(manual);
     setBilling(summary);
+    const instr = manual?.instructions;
+    if (instr) {
+      const defaultCurrency = instr.pkrConfigured && !instr.usdConfigured ? 'PKR' : 'USD';
+      setPaymentCurrency((prev) => (prev === 'PKR' && !instr.pkrConfigured ? 'USD' : (prev || defaultCurrency)));
+    }
   };
 
   useEffect(() => {
@@ -127,7 +161,26 @@ export function CheckoutPage() {
     };
   }, [auth.user?.id]);
 
+  const expectedForSelected = instructions
+    ? (paymentCurrency === 'PKR' ? instructions.amountPkr : instructions.amountUsd)
+    : null;
+  const numericReported = Number(reportedAmount);
+  const hasReportedNumber = reportedAmount !== '' && Number.isFinite(numericReported) && numericReported > 0;
+  const previewMismatch = expectedForSelected != null && hasReportedNumber
+    ? (numericReported < expectedForSelected - 0.01
+      ? `Underpayment: entered ${numericReported} ${paymentCurrency}, expected ${expectedForSelected} ${paymentCurrency}.`
+      : numericReported > expectedForSelected + 0.01
+        ? `Overpayment: entered ${numericReported} ${paymentCurrency}, expected ${expectedForSelected} ${paymentCurrency}.`
+        : '')
+    : '';
+  const previewCurrencyMismatch = Boolean(
+    instructions?.configured
+    && instructions.supportedCurrencies?.length
+    && !instructions.supportedCurrencies.includes(paymentCurrency)
+  );
+
   const copyAccount = async () => {
+    if (!instructions?.accountNumber) return;
     await navigator.clipboard.writeText(instructions.accountNumber);
     setCopied(true);
   };
@@ -138,14 +191,33 @@ export function CheckoutPage() {
     setError('');
     setNotice('');
     try {
+      if (!receipt) {
+        throw new Error('Upload your payment receipt (PNG, JPEG, WEBP, or PDF).');
+      }
       const file = await readReceipt(receipt);
       const result = await api('/api/billing/manual-payment', {
         method: 'POST',
-        body: { referenceId, receipt: file },
+        body: {
+          paymentCurrency,
+          reportedAmount: Number(reportedAmount),
+          referenceId,
+          senderName,
+          senderAccount,
+          recipientEntered,
+          paymentDate,
+          receiptConfirmedSuccess,
+          receipt: file,
+        },
       });
       setView((current) => ({ ...current, request: result.request, instructions: result.instructions }));
-      setNotice('Payment request submitted. It stays pending until a platform admin checks the transfer. Submitting a receipt does not activate the plan.');
+      setNotice('Your payment is awaiting verification. Your subscription is not active yet.');
       setReferenceId('');
+      setReportedAmount('');
+      setSenderName('');
+      setSenderAccount('');
+      setRecipientEntered('');
+      setPaymentDate('');
+      setReceiptConfirmedSuccess(false);
       setReceipt(null);
     } catch (err) {
       setError(err.message);
@@ -177,7 +249,7 @@ export function CheckoutPage() {
       const result = await api('/api/billing/manual-payment/resend', { method: 'POST', body: {} });
       setView((current) => ({ ...current, request: result.request }));
       setNotice(result.emailDelivered
-        ? 'A new code was sent to your registered email.'
+        ? 'A new 6-digit code was sent to your registered email.'
         : 'The payment stays approved. Email is not configured, so the new code could not be delivered.');
     } catch (err) {
       setError(err.message);
@@ -206,57 +278,108 @@ export function CheckoutPage() {
 
   return (
     <div className="min-h-screen bg-[#F7F6F3] px-4 py-10">
-      <div className="mx-auto max-w-lg space-y-4">
+      <div className="mx-auto max-w-2xl space-y-4">
         <section className="rounded-2xl border border-slate-200 bg-white p-6">
           <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Subscription payment</p>
           <h1 className="mt-2 font-display text-3xl font-bold">Pay now</h1>
           <p className="mt-2 text-sm text-slate-600">
-            Transfer the amount below, then send the transaction reference. The plan activates only after an admin verifies the transfer and you enter the email code.
+            Transfer the exact payable amount to the verified recipient account below, then submit your transaction reference and payment receipt. Submitting a receipt or reference ID never activates a subscription automatically.
           </p>
+
           {instructions && (
-            <dl className="mt-5 grid grid-cols-2 gap-3 rounded-xl bg-[#F7F6F3] p-4 text-sm">
-              <div>
-                <dt className="text-slate-500">Plan</dt>
-                <dd className="font-semibold">{instructions.planName}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500">Amount due</dt>
-                <dd className="font-semibold">${instructions.amountUsd} {instructions.currency}</dd>
-              </div>
-              <div className="col-span-2">
-                <dt className="text-slate-500">{instructions.accountLabel}</dt>
-                <dd className="mt-1 flex items-center gap-2">
-                  <span className="font-mono text-base font-semibold">{instructions.accountNumber}</span>
-                  <button type="button" className="text-sm font-semibold text-emerald-700" onClick={copyAccount}>
-                    {copied ? 'Copied' : 'Copy'}
-                  </button>
-                </dd>
-              </div>
-            </dl>
+            <div className="mt-5 space-y-3">
+              <dl className="grid gap-3 rounded-xl bg-[#F7F6F3] p-4 text-sm sm:grid-cols-2">
+                <div>
+                  <dt className="text-slate-500">Plan</dt>
+                  <dd className="font-semibold">{instructions.planName}</dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Amount due (USD)</dt>
+                  <dd className="font-semibold">${instructions.amountUsd} USD</dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">PKR equivalent</dt>
+                  <dd className="font-semibold">
+                    {instructions.pkrConfigured
+                      ? `PKR ${instructions.amountPkr.toLocaleString()} (1 USD = ${instructions.usdPkrRate} PKR)`
+                      : 'PKR rate not configured'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500">Supported currency</dt>
+                  <dd className="font-semibold">{instructions.supportedCurrency || 'Not configured'}</dd>
+                </div>
+              </dl>
+
+              {instructions.configured ? (
+                <dl className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm sm:grid-cols-2">
+                  <div>
+                    <dt className="text-slate-500">Account holder name</dt>
+                    <dd className="font-semibold">{instructions.accountHolderName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500">Bank / payment provider</dt>
+                    <dd className="font-semibold">{instructions.bankProvider}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-slate-500">{instructions.accountLabel}</dt>
+                    <dd className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-base font-semibold">{instructions.accountNumber}</span>
+                      <button type="button" className="text-sm font-semibold text-emerald-700" onClick={copyAccount}>
+                        {copied ? 'Copied' : 'Copy'}
+                      </button>
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+                  Manual customer payments are disabled until a platform administrator configures recipient account details (account holder, bank/provider, account number/IBAN, and supported currency).
+                </div>
+              )}
+            </div>
           )}
+
           {instructions && <p className="mt-3 text-sm text-slate-600">{instructions.note}</p>}
+
           {request && (
-            <p className="mt-4 text-sm">
-              Status: <span className="font-semibold">{PAYMENT_STATUS[request.status] || request.status}</span>
-              {request.referenceId ? ` · ${request.referenceId}` : ''}
-            </p>
+            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm space-y-1">
+              <p>
+                Status: <span className="font-semibold">{PAYMENT_STATUS[request.status] || request.status}</span>
+                {request.referenceId ? ` · Ref: ${request.referenceId}` : ''}
+              </p>
+              {request.reportedAmount != null && (
+                <p className="text-slate-600">
+                  Reported: <span className="font-medium">{request.reportedAmount} {request.reportedCurrency}</span>
+                  {' · '}Expected: <span className="font-medium">{request.expectedAmount} {request.expectedCurrency}</span>
+                  {request.exchangeRateUsed ? ` (Rate: 1 USD = ${request.exchangeRateUsed} PKR)` : ''}
+                </p>
+              )}
+              {request.flags?.length > 0 && (
+                <p className="text-amber-800">
+                  Flags: {request.flags.map((flag) => FLAG_LABELS[flag] || flag).join(', ')}
+                </p>
+              )}
+            </div>
           )}
+
           {notice && <p className="mt-3 text-sm text-emerald-800">{notice}</p>}
           {error && <p className="mt-3 text-sm text-rose-600">{error}</p>}
 
           {request?.status === 'completed' && (
-            <p className="mt-4 text-sm">This payment is complete. Your plan is active.</p>
+            <p className="mt-4 text-sm font-medium text-emerald-800">This payment is complete. Your plan is active.</p>
           )}
           {request?.status === 'pending' && (
-            <p className="mt-4 text-sm text-slate-600">Submitted. This request cannot be edited. Payment has not been marked as received.</p>
+            <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
+              Your payment is awaiting verification. Your subscription is not active yet.
+            </p>
           )}
           {request?.status === 'rejected' && (
-            <p className="mt-4 text-sm text-slate-600">This request was rejected. You can submit a new transfer below.</p>
+            <p className="mt-4 text-sm text-rose-700">This request was rejected after review. You can submit a corrected transfer below.</p>
           )}
 
           {awaitingCode && (
-            <form onSubmit={verify} className="mt-5 space-y-3">
-              <Field label="Email code" hint="Enter the 6-digit code sent to your registered email. It expires in 10 minutes.">
+            <form onSubmit={verify} className="mt-5 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4">
+              <Field label="6-digit email verification OTP" hint="Enter the single-use 6-digit OTP sent to your registered email. It expires in 10 minutes (max 5 attempts).">
                 <input
                   className={inputClass}
                   inputMode="numeric"
@@ -267,29 +390,97 @@ export function CheckoutPage() {
                 />
               </Field>
               <div className="flex flex-wrap gap-2">
-                <Button type="submit" disabled={pending || code.length !== 6}>{pending ? 'Checking…' : 'Activate plan'}</Button>
+                <Button type="submit" disabled={pending || code.length !== 6}>{pending ? 'Checking…' : 'Verify OTP & activate plan'}</Button>
                 <Button type="button" variant="secondary" disabled={pending} onClick={resend}>Resend code</Button>
               </div>
               {request.status === 'approved' && (
-                <p className="text-sm text-amber-800">The payment is approved, and the plan stays inactive until the email code is confirmed. If the email did not arrive, use Resend code after mail is configured.</p>
+                <p className="text-sm text-amber-800">The payment is approved, and the plan stays inactive until the email OTP is confirmed. If the email did not arrive, use Resend code after SMTP mail is configured.</p>
               )}
             </form>
           )}
 
-          {(!request || ['rejected', 'completed'].includes(request.status)) && instructions && (
+          {(!request || ['rejected', 'completed'].includes(request.status)) && instructions?.configured && (
             <form onSubmit={submit} className="mt-5 space-y-4">
-              <Field label="Transaction or reference ID">
-                <input className={inputClass} value={referenceId} onChange={(event) => setReferenceId(event.target.value)} required minLength={4} maxLength={80} autoComplete="off" />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Payment currency">
+                  <select className={inputClass} value={paymentCurrency} onChange={(event) => setPaymentCurrency(event.target.value)}>
+                    <option value="USD">USD (${instructions.amountUsd})</option>
+                    <option value="PKR" disabled={!instructions.pkrConfigured}>
+                      {instructions.pkrConfigured
+                        ? `PKR (${instructions.amountPkr.toLocaleString()})`
+                        : 'PKR (exchange rate not configured)'}
+                    </option>
+                  </select>
+                </Field>
+                <Field label={`Amount paid (${paymentCurrency})`} hint={expectedForSelected != null ? `Exact amount due: ${expectedForSelected} ${paymentCurrency}` : ''}>
+                  <input
+                    className={inputClass}
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={reportedAmount}
+                    onChange={(event) => setReportedAmount(event.target.value)}
+                  />
+                </Field>
+              </div>
+
+              {previewCurrencyMismatch && (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  Currency mismatch: recipient account supports {instructions.supportedCurrency}. This submission will be flagged.
+                </p>
+              )}
+              {previewMismatch && (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  {previewMismatch}
+                </p>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Transaction or reference ID">
+                  <input className={inputClass} value={referenceId} onChange={(event) => setReferenceId(event.target.value)} required minLength={4} maxLength={80} autoComplete="off" />
+                </Field>
+                <Field label="Payment date & time">
+                  <input className={inputClass} type="datetime-local" required value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />
+                </Field>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Sender account holder name">
+                  <input className={inputClass} required minLength={2} maxLength={120} value={senderName} onChange={(event) => setSenderName(event.target.value)} />
+                </Field>
+                <Field label="Sender account / mobile number">
+                  <input className={inputClass} required minLength={3} maxLength={80} value={senderAccount} onChange={(event) => setSenderAccount(event.target.value)} />
+                </Field>
+              </div>
+
+              <Field label="Recipient account / bank shown on receipt" hint={`Must match ${instructions.bankProvider} · ${instructions.accountNumber}`}>
+                <input className={inputClass} required minLength={3} maxLength={120} value={recipientEntered} onChange={(event) => setRecipientEntered(event.target.value)} />
               </Field>
-              <Field label="Receipt or screenshot" hint="PNG, JPEG, WEBP, or PDF. Up to 1.5 MB.">
+
+              <Field
+                label="Payment receipt (required)"
+                hint="PNG, JPEG, WEBP, or PDF (max 1.5 MB). Must show sender details, recipient details, transaction reference, amount & currency, date/time, and successful payment status."
+              >
                 <input
                   className={inputClass}
                   type="file"
+                  required
                   accept="image/png,image/jpeg,image/webp,application/pdf"
                   onChange={(event) => setReceipt(event.target.files?.[0] || null)}
                 />
               </Field>
-              <Button type="submit" disabled={pending}>{pending ? 'Submitting…' : 'Submit payment request'}</Button>
+
+              <label className="flex items-start gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={receiptConfirmedSuccess}
+                  onChange={(event) => setReceiptConfirmedSuccess(event.target.checked)}
+                />
+                <span>My receipt clearly shows sender details, recipient details, transaction reference, amount &amp; currency, date/time, and successful payment status.</span>
+              </label>
+
+              <Button type="submit" disabled={pending}>{pending ? 'Submitting…' : 'Submit payment for verification'}</Button>
             </form>
           )}
           {!ready && <p className="mt-4 text-sm text-slate-500">Loading payment details…</p>}
