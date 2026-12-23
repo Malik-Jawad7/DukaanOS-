@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../lib/api';
+import { formatPkr } from '../../../shared/plans.js';
 import Button from '../../components/ui/Button';
 import Field, { inputClass } from '../../components/ui/Field';
 
@@ -34,16 +35,14 @@ export default function AdminPage() {
   const [plans, setPlans] = useState([]);
   const [requests, setRequests] = useState([]);
   const [settingsForm, setSettingsForm] = useState({
+    walletProvider: 'Easypaisa / JazzCash',
+    walletAccountName: 'DukaanOS',
+    walletNumber: '03311367234',
     accountHolderName: '',
     bankProvider: '',
     accountNumber: '',
-    supportedCurrency: 'PKR',
-    usdPkrRate: '',
-    walletProvider: '',
-    walletAccountName: '',
-    walletNumber: '',
   });
-  const [settingsStatus, setSettingsStatus] = useState({ configured: false, pkrConfigured: false });
+  const [settingsStatus, setSettingsStatus] = useState({ configured: true, bankConfigured: false });
   const [settingsMessage, setSettingsMessage] = useState('');
   const [reasons, setReasons] = useState({});
   const [flagDrafts, setFlagDrafts] = useState({});
@@ -78,17 +77,15 @@ export default function AdminPage() {
     const cfg = settingsRes.settings || {};
     setSettingsStatus({
       configured: Boolean(cfg.configured),
-      pkrConfigured: Boolean(cfg.pkrConfigured),
+      bankConfigured: Boolean(cfg.bankConfigured),
     });
     setSettingsForm({
+      walletProvider: cfg.walletProvider || 'Easypaisa / JazzCash',
+      walletAccountName: cfg.walletAccountName || 'DukaanOS',
+      walletNumber: cfg.walletNumber || '03311367234',
       accountHolderName: cfg.accountHolderName || '',
       bankProvider: cfg.bankProvider || '',
       accountNumber: cfg.accountNumber || '',
-      supportedCurrency: cfg.supportedCurrency || 'PKR',
-      usdPkrRate: cfg.usdPkrRate != null ? String(cfg.usdPkrRate) : '',
-      walletProvider: cfg.walletProvider || '',
-      walletAccountName: cfg.walletAccountName || '',
-      walletNumber: cfg.walletNumber || '',
     });
   };
 
@@ -104,17 +101,15 @@ export default function AdminPage() {
       await api('/api/admin/payment-settings', {
         method: 'PATCH',
         body: {
-          accountHolderName: settingsForm.accountHolderName,
-          bankProvider: settingsForm.bankProvider,
-          accountNumber: settingsForm.accountNumber,
-          supportedCurrency: settingsForm.supportedCurrency,
-          usdPkrRate: settingsForm.usdPkrRate === '' ? null : Number(settingsForm.usdPkrRate),
           walletProvider: settingsForm.walletProvider,
           walletAccountName: settingsForm.walletAccountName,
           walletNumber: settingsForm.walletNumber,
+          accountHolderName: settingsForm.accountHolderName,
+          bankProvider: settingsForm.bankProvider,
+          accountNumber: settingsForm.accountNumber,
         },
       });
-      setSettingsMessage('Recipient payment details and exchange rate saved.');
+      setSettingsMessage('Payment receiver settings saved.');
       await load();
     } catch (err) {
       setError(err.message);
@@ -176,9 +171,9 @@ export default function AdminPage() {
   };
 
   const savePrice = async (plan) => {
-    const priceUsd = Number(window.prompt(`Monthly price for ${plan.name}`, String(plan.priceUsd)));
-    if (!Number.isFinite(priceUsd)) return;
-    await api(`/api/admin/plans/${plan.id}`, { method: 'PATCH', body: { priceUsd } });
+    const pricePkr = Number(window.prompt(`Monthly price in PKR for ${plan.name}`, String(plan.pricePkr)));
+    if (!Number.isFinite(pricePkr)) return;
+    await api(`/api/admin/plans/${plan.id}`, { method: 'PATCH', body: { pricePkr } });
     load();
   };
 
@@ -189,9 +184,9 @@ export default function AdminPage() {
     ['Registered users', overview.users],
     ['Organizations', overview.organizations],
     ['Active subscriptions', overview.activeSubscriptions],
-    ['Free trials', overview.freeTrialUsers],
+    ['Free workspaces', overview.freeTrialUsers],
     ['Inactive subscriptions', overview.inactiveSubscriptions],
-    ['MRR', `$${overview.monthlyRecurringRevenue}`],
+    ['MRR', formatPkr(overview.monthlyRecurringRevenue)],
   ];
 
   return (
@@ -219,43 +214,33 @@ export default function AdminPage() {
         <section className="rounded-2xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-semibold">Recipient account &amp; exchange rate settings</h2>
+              <h2 className="font-semibold">Easypaisa &amp; JazzCash receiver settings</h2>
               <p className="mt-1 text-sm text-slate-500">
-                Real customer payments remain disabled until recipient details are configured. PKR payments also require a transparent USD to PKR exchange rate.
+                All subscription payments are collected in Pakistani Rupees (PKR). Optional bank transfer details can also be configured below.
               </p>
             </div>
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${settingsStatus.configured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-              {settingsStatus.configured ? (settingsStatus.pkrConfigured ? 'Configured (USD & PKR)' : 'Configured (PKR rate unset)') : 'Incomplete'}
+              {settingsStatus.configured ? (settingsStatus.bankConfigured ? 'Easypaisa, JazzCash & Bank' : 'Easypaisa & JazzCash (PKR)') : 'Incomplete'}
             </span>
           </div>
           <form onSubmit={saveSettings} className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <Field label="Account holder name">
-              <input className={inputClass} required value={settingsForm.accountHolderName} onChange={(e) => setSettingsForm((c) => ({ ...c, accountHolderName: e.target.value }))} />
+            <Field label="Easypaisa / JazzCash number">
+              <input className={inputClass} required value={settingsForm.walletNumber} onChange={(e) => setSettingsForm((c) => ({ ...c, walletNumber: e.target.value }))} />
             </Field>
-            <Field label="Bank / payment provider">
-              <input className={inputClass} required value={settingsForm.bankProvider} onChange={(e) => setSettingsForm((c) => ({ ...c, bankProvider: e.target.value }))} />
-            </Field>
-            <Field label="Account number or IBAN">
-              <input className={inputClass} required value={settingsForm.accountNumber} onChange={(e) => setSettingsForm((c) => ({ ...c, accountNumber: e.target.value }))} />
-            </Field>
-            <Field label="Supported currency">
-              <select className={inputClass} value={settingsForm.supportedCurrency} onChange={(e) => setSettingsForm((c) => ({ ...c, supportedCurrency: e.target.value }))}>
-                <option value="PKR">PKR</option>
-                <option value="USD">USD</option>
-                <option value="USD, PKR">USD, PKR</option>
-              </select>
-            </Field>
-            <Field label="USD to PKR exchange rate" hint="Leave blank if PKR payments are not enabled yet.">
-              <input className={inputClass} type="number" step="0.01" min="1" value={settingsForm.usdPkrRate} onChange={(e) => setSettingsForm((c) => ({ ...c, usdPkrRate: e.target.value }))} />
-            </Field>
-            <Field label="Mobile wallet provider (optional)" hint="e.g. Easypaisa, JazzCash">
-              <input className={inputClass} value={settingsForm.walletProvider} onChange={(e) => setSettingsForm((c) => ({ ...c, walletProvider: e.target.value }))} />
-            </Field>
-            <Field label="Mobile wallet account name (optional)">
+            <Field label="Wallet account title">
               <input className={inputClass} value={settingsForm.walletAccountName} onChange={(e) => setSettingsForm((c) => ({ ...c, walletAccountName: e.target.value }))} />
             </Field>
-            <Field label="Mobile wallet number (optional)">
-              <input className={inputClass} value={settingsForm.walletNumber} onChange={(e) => setSettingsForm((c) => ({ ...c, walletNumber: e.target.value }))} />
+            <Field label="Wallet label">
+              <input className={inputClass} value={settingsForm.walletProvider} onChange={(e) => setSettingsForm((c) => ({ ...c, walletProvider: e.target.value }))} />
+            </Field>
+            <Field label="Bank account holder (optional)">
+              <input className={inputClass} value={settingsForm.accountHolderName} onChange={(e) => setSettingsForm((c) => ({ ...c, accountHolderName: e.target.value }))} />
+            </Field>
+            <Field label="Bank provider (optional)">
+              <input className={inputClass} value={settingsForm.bankProvider} onChange={(e) => setSettingsForm((c) => ({ ...c, bankProvider: e.target.value }))} />
+            </Field>
+            <Field label="Bank account / IBAN (optional)">
+              <input className={inputClass} value={settingsForm.accountNumber} onChange={(e) => setSettingsForm((c) => ({ ...c, accountNumber: e.target.value }))} />
             </Field>
             <div className="flex items-end sm:col-span-2 lg:col-span-3">
               <Button type="submit">Save payment settings</Button>
@@ -267,7 +252,7 @@ export default function AdminPage() {
         <section className="overflow-x-auto rounded-2xl border border-slate-200 bg-white p-5">
           <h2 className="font-semibold">Payment verification queue</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Independently verify every transfer in actual bank/provider records before approval. Approval sends a 6-digit single-use email OTP; the subscription stays inactive until the customer verifies the OTP.
+            Independently verify every Easypaisa / JazzCash transfer before approval. Approving atomically activates the selected subscription plan and logs the audit entry.
           </p>
           <table className="mt-4 min-w-full text-sm">
             <thead className="text-left text-slate-500">
@@ -301,11 +286,8 @@ export default function AdminPage() {
                       <p className="mt-1 text-xs">Plan: <span className="font-semibold">{item.planId}</span> · {item.paymentMethod || 'bank_transfer'} · {item.status}</p>
                     </td>
                     <td className="py-3 pr-3">
-                      <p>Reported: <span className="font-semibold">{item.reportedAmount} {item.reportedCurrency}</span></p>
-                      <p className="text-xs text-slate-600">Expected: {item.expectedAmount} {item.expectedCurrency}</p>
-                      {item.exchangeRateUsed && (
-                        <p className="text-xs text-slate-500">Rate: 1 USD = {item.exchangeRateUsed} PKR</p>
-                      )}
+                      <p>Reported: <span className="font-semibold">{formatPkr(item.reportedAmount)}</span></p>
+                      <p className="text-xs text-slate-600">Expected: {formatPkr(item.expectedAmount)}</p>
                       <span className={`mt-1 inline-block rounded px-2 py-0.5 text-xs font-semibold ${item.amountStatus === 'exact' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
                         {item.amountStatus}
                       </span>
@@ -393,7 +375,7 @@ export default function AdminPage() {
                             <p className="text-rose-700">Flagged payment cannot be approved. Reject it below.</p>
                           )}
                           <Button size="sm" disabled={!allChecked || hasBlockingFlag} onClick={() => review(item.id, 'approve')}>
-                            Approve &amp; send OTP
+                            Approve &amp; activate plan
                           </Button>
                           <input
                             className="w-full rounded-lg border border-slate-200 px-2 py-1"
@@ -419,7 +401,7 @@ export default function AdminPage() {
           <h2 className="font-semibold">Plan catalogue</h2>
           <div className="mt-3 flex flex-wrap gap-2">
             {plans.map((plan) => (
-              <Button key={plan.id} variant="secondary" onClick={() => savePrice(plan)}>{plan.name} ${plan.priceUsd}</Button>
+              <Button key={plan.id} variant="secondary" onClick={() => savePrice(plan)}>{plan.name} {formatPkr(plan.pricePkr)}</Button>
             ))}
           </div>
         </section>

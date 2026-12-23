@@ -3,6 +3,7 @@ import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 import ToastContainer from '../ui/ToastContainer';
+import WhatsAppButton from '../marketing/WhatsAppButton';
 import { useApp } from '../../context/AppContext';
 
 export default function AppShell() {
@@ -44,6 +45,7 @@ export default function AppShell() {
         </main>
       </div>
 
+      <WhatsAppButton planName={subscription?.planName || ''} />
       <ToastContainer />
     </div>
   );

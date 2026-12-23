@@ -1,4 +1,5 @@
 import { randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { MANUAL_PAYMENT_RECEIVER, SUBSCRIPTION_CURRENCY } from '../shared/plans.js';
 import { withTransaction } from './db.js';
 import { sendMail } from './mail.js';
 import { HttpError, adminEmails, nowIso, parseJson, secretHash } from './security.js';
@@ -93,64 +94,51 @@ function dedupeFlags(list) {
   return out;
 }
 
+function requireEmailOtp() {
+  return process.env.MANUAL_PAYMENT_REQUIRE_OTP === 'true';
+}
+
+function defaultReceiverNumber() {
+  return clip(process.env.MANUAL_PAYMENT_NUMBER || MANUAL_PAYMENT_RECEIVER, 60);
+}
+
+function defaultReceiverName() {
+  return clip(process.env.MANUAL_PAYMENT_ACCOUNT_NAME || 'DukaanOS', 120);
+}
+
 async function readPaymentConfig(db) {
   const row = await db.prepare('SELECT * FROM platform_payment_config WHERE id = ?').get('default');
-  const accountHolderName = clip(row?.account_holder_name, 120);
+  const receiverNumber = clip(row?.wallet_number, 60) || defaultReceiverNumber();
+  const receiverName = clip(row?.wallet_account_name, 120) || defaultReceiverName();
+  const walletProvider = clip(row?.wallet_provider, 80) || 'Easypaisa / JazzCash';
+  const accountHolderName = clip(row?.account_holder_name, 120) || receiverName;
   const bankProvider = clip(row?.bank_provider, 80);
   const accountNumber = clip(row?.account_number, 60);
-  const supportedCurrency = normalizeSupportedCurrencyLabel(row?.supported_currency);
-  const supportedCurrencies = parseSupportedCurrencies(supportedCurrency);
-  const rawRate = row?.usd_pkr_rate == null ? null : Number(row.usd_pkr_rate);
-  const usdPkrRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : null;
-
-  const walletProvider = clip(row?.wallet_provider, 80);
-  const walletAccountName = clip(row?.wallet_account_name, 120);
-  const walletNumber = clip(row?.wallet_number, 60);
-  const walletConfigured = Boolean(walletProvider && walletAccountName && walletNumber);
-
-  const missingFields = [];
-  const missingLabels = [];
-  if (!accountHolderName) {
-    missingFields.push('accountHolderName');
-    missingLabels.push('Account holder name');
-  }
-  if (!bankProvider) {
-    missingFields.push('bankProvider');
-    missingLabels.push('Bank / payment provider');
-  }
-  if (!accountNumber) {
-    missingFields.push('accountNumber');
-    missingLabels.push('Account number or IBAN');
-  }
-  if (!supportedCurrency) {
-    missingFields.push('supportedCurrency');
-    missingLabels.push('Supported currency');
-  }
-
-  const configured = missingFields.length === 0;
-  const pkrConfigured = configured && supportedCurrencies.includes('PKR') && usdPkrRate !== null;
-  const usdConfigured = configured && supportedCurrencies.includes('USD');
-
-  if (supportedCurrencies.includes('PKR') && usdPkrRate === null) {
-    missingLabels.push('USD-to-PKR exchange rate');
-  }
+  const supportedCurrency = 'PKR';
+  const supportedCurrencies = ['PKR'];
+  const bankConfigured = Boolean(bankProvider && accountNumber);
+  const walletConfigured = Boolean(receiverNumber);
+  const configured = walletConfigured || bankConfigured;
 
   return {
     configured,
-    missingFields,
-    missingLabels,
+    missingFields: configured ? [] : ['walletNumber'],
+    missingLabels: configured ? [] : ['Receiver mobile number'],
     accountHolderName,
     bankProvider,
     accountNumber,
+    bankConfigured,
     supportedCurrency,
     supportedCurrencies,
-    usdPkrRate,
-    pkrConfigured,
-    usdConfigured,
+    usdPkrRate: null,
+    pkrConfigured: true,
+    usdConfigured: false,
     walletProvider,
-    walletAccountName,
-    walletNumber,
+    walletAccountName: receiverName,
+    walletNumber: receiverNumber,
     walletConfigured,
+    receiverNumber,
+    receiverName,
     updatedBy: row?.updated_by || '',
     updatedAt: row?.updated_at || '',
   };
@@ -164,15 +152,14 @@ function publicRequest(row, plan) {
     id: row.id,
     planId: row.plan_id,
     planName: plan?.name || row.plan_id,
-    amountUsd: row.amount_cents / 100,
-    currency: row.currency,
+    amountPkr: row.amount_cents / 100,
+    currency: row.currency || SUBSCRIPTION_CURRENCY,
     expectedAmount: row.expected_amount != null ? Number(row.expected_amount) : row.amount_cents / 100,
-    expectedCurrency: row.expected_currency || row.currency || 'USD',
+    expectedCurrency: row.expected_currency || SUBSCRIPTION_CURRENCY,
     reportedAmount: row.reported_amount != null ? Number(row.reported_amount) : null,
-    reportedCurrency: row.reported_currency || row.currency || 'USD',
-    exchangeRateUsed: row.exchange_rate_used != null ? Number(row.exchange_rate_used) : null,
+    reportedCurrency: row.reported_currency || SUBSCRIPTION_CURRENCY,
     amountStatus: row.amount_status || 'exact',
-    paymentMethod: row.payment_method || 'bank_transfer',
+    paymentMethod: row.payment_method || 'easypaisa',
     senderName: row.sender_name || '',
     senderAccount: row.sender_account || '',
     recipientEntered: row.recipient_entered || '',
@@ -180,74 +167,75 @@ function publicRequest(row, plan) {
     receiptConfirmedSuccess: Boolean(row.receipt_status_claimed),
     flags: dedupeFlags([...systemFlags, ...adminFlags]),
     status: row.status,
+    rejectionReason: row.status === 'rejected' ? (row.rejection_reason || '') : '',
     referenceId: row.reference_id,
     hasReceipt: Boolean(row.receipt_data),
     createdAt: row.created_at,
+    reviewedAt: row.reviewed_at || '',
     completedAt: row.completed_at || '',
   };
 }
 
 function instructions(plan, config) {
-  const amountUsd = round2(plan.priceCents / 100);
-  const amountPkr = config.usdPkrRate ? round2(amountUsd * config.usdPkrRate) : null;
+  const amountPkr = round2(plan.priceCents / 100);
   const paymentMethods = [
     {
+      id: 'easypaisa',
+      label: 'Easypaisa',
+      available: Boolean(config.receiverNumber),
+      accountHolderName: config.receiverName,
+      provider: 'Easypaisa',
+      accountNumber: config.receiverNumber,
+      supportedCurrency: SUBSCRIPTION_CURRENCY,
+    },
+    {
+      id: 'jazzcash',
+      label: 'JazzCash',
+      available: Boolean(config.receiverNumber),
+      accountHolderName: config.receiverName,
+      provider: 'JazzCash',
+      accountNumber: config.receiverNumber,
+      supportedCurrency: SUBSCRIPTION_CURRENCY,
+    },
+  ];
+  if (config.bankConfigured) {
+    paymentMethods.push({
       id: 'bank_transfer',
       label: 'Bank Transfer',
-      available: config.configured,
+      available: true,
       accountHolderName: config.accountHolderName,
       provider: config.bankProvider,
       accountNumber: config.accountNumber,
-      supportedCurrency: config.supportedCurrency,
-    },
-  ];
-  if (config.configured && config.walletConfigured) {
-    paymentMethods.push({
-      id: 'mobile_wallet',
-      label: 'Mobile Wallet',
-      available: true,
-      accountHolderName: config.walletAccountName,
-      provider: config.walletProvider,
-      accountNumber: config.walletNumber,
-      supportedCurrency: config.supportedCurrency,
+      supportedCurrency: SUBSCRIPTION_CURRENCY,
     });
   }
-  paymentMethods.push({
-    id: 'online_gateway',
-    label: 'Online Payment Gateway',
-    available: false,
-    comingSoon: true,
-  });
 
   return {
     configured: config.configured,
     missingFields: config.missingFields,
     missingLabels: config.missingLabels,
-    accountHolderName: config.accountHolderName,
+    accountHolderName: config.receiverName,
     bankProvider: config.bankProvider,
-    accountNumber: config.accountNumber,
-    accountLabel: 'Account number / IBAN',
-    supportedCurrency: config.supportedCurrency,
-    supportedCurrencies: config.supportedCurrencies,
-    usdPkrRate: config.usdPkrRate,
-    pkrConfigured: config.pkrConfigured,
-    usdConfigured: config.usdConfigured,
-    walletConfigured: config.walletConfigured,
+    accountNumber: config.receiverNumber,
+    accountLabel: 'Receiver mobile number',
+    supportedCurrency: SUBSCRIPTION_CURRENCY,
+    supportedCurrencies: [SUBSCRIPTION_CURRENCY],
+    pkrConfigured: true,
+    walletConfigured: true,
     walletProvider: config.walletProvider,
-    walletAccountName: config.walletAccountName,
-    walletNumber: config.walletNumber,
+    walletAccountName: config.receiverName,
+    walletNumber: config.receiverNumber,
+    receiverNumber: config.receiverNumber,
     paymentMethods,
     planId: plan.id,
     planName: plan.name,
     planDescription: plan.description || '',
     planHighlights: Array.isArray(plan.highlights) ? plan.highlights : [],
     billingPeriod: plan.interval || 'month',
-    amountUsd,
     amountPkr,
-    currency: 'USD',
-    note: config.configured
-      ? 'Transfer the exact amount shown for your selected currency, then submit the transaction reference and receipt. A receipt or transaction ID does not verify or activate your plan. Subscription activates only after platform admin bank-record verification and your 6-digit email OTP.'
-      : 'Recipient payment account details are not configured yet. Real customer payments are disabled until a platform administrator configures recipient details.',
+    currency: SUBSCRIPTION_CURRENCY,
+    requireEmailOtp: requireEmailOtp(),
+    note: `Transfer exactly PKR ${amountPkr.toLocaleString('en-PK')} via Easypaisa or JazzCash to ${config.receiverNumber}, then enter your transaction ID and upload the receipt screenshot. Your subscription activates only after admin verification.`,
   };
 }
 
@@ -380,39 +368,21 @@ export async function getPaymentSettings(db, user) {
 
 export async function updatePaymentSettings(db, user, input) {
   await assertPlatformAdmin(db, user);
-  const accountHolderName = clip(input.accountHolderName, 120);
+  const accountHolderName = clip(input.accountHolderName || defaultReceiverName(), 120);
   const bankProvider = clip(input.bankProvider, 80);
   const accountNumber = clip(input.accountNumber, 60);
-  const supportedCurrency = normalizeSupportedCurrencyLabel(input.supportedCurrency);
-  const walletProvider = clip(input.walletProvider, 80);
-  const walletAccountName = clip(input.walletAccountName, 120);
-  const walletNumber = clip(input.walletNumber, 60);
+  const supportedCurrency = 'PKR';
+  const walletProvider = clip(input.walletProvider || 'Easypaisa / JazzCash', 80);
+  const walletAccountName = clip(input.walletAccountName || accountHolderName, 120);
+  const walletNumber = clip(input.walletNumber || defaultReceiverNumber(), 60);
   assertNoSensitiveCardCodes([accountHolderName, bankProvider, accountNumber, walletProvider, walletAccountName, walletNumber]);
 
-  if (accountHolderName.length < 2) {
-    throw new HttpError(400, 'Account holder name is required.', 'VALIDATION');
+  if (walletNumber.length < 7) {
+    throw new HttpError(400, 'Receiver Easypaisa / JazzCash mobile number is required.', 'VALIDATION');
   }
-  if (bankProvider.length < 2) {
-    throw new HttpError(400, 'Bank or payment provider is required.', 'VALIDATION');
-  }
-  if (accountNumber.length < 4) {
-    throw new HttpError(400, 'Account number or IBAN is required.', 'VALIDATION');
-  }
-  if (!supportedCurrency) {
-    throw new HttpError(400, 'Select a supported currency (PKR, USD, or USD, PKR).', 'VALIDATION');
-  }
-  const hasAnyWallet = Boolean(walletProvider || walletAccountName || walletNumber);
-  if (hasAnyWallet && (!walletProvider || !walletAccountName || walletNumber.length < 4)) {
-    throw new HttpError(400, 'Provide mobile wallet provider, account title, and wallet number, or leave all wallet fields blank.', 'VALIDATION');
-  }
-
-  let usdPkrRate = null;
-  if (input.usdPkrRate !== '' && input.usdPkrRate != null) {
-    const parsed = Number(input.usdPkrRate);
-    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 100000) {
-      throw new HttpError(400, 'Enter a valid USD to PKR exchange rate greater than zero.', 'VALIDATION');
-    }
-    usdPkrRate = round2(parsed);
+  const hasAnyBank = Boolean(bankProvider || accountNumber);
+  if (hasAnyBank && (!bankProvider || accountNumber.length < 4)) {
+    throw new HttpError(400, 'Provide both bank provider and account number/IBAN, or leave both blank.', 'VALIDATION');
   }
 
   const ts = nowIso();
@@ -421,7 +391,7 @@ export async function updatePaymentSettings(db, user, input) {
     await db.prepare(
       `UPDATE platform_payment_config
        SET account_holder_name = ?, bank_provider = ?, account_number = ?, supported_currency = ?,
-           usd_pkr_rate = ?, wallet_provider = ?, wallet_account_name = ?, wallet_number = ?,
+           usd_pkr_rate = NULL, wallet_provider = ?, wallet_account_name = ?, wallet_number = ?,
            updated_by = ?, updated_at = ?
        WHERE id = 'default'`
     ).run(
@@ -429,7 +399,6 @@ export async function updatePaymentSettings(db, user, input) {
       bankProvider,
       accountNumber,
       supportedCurrency,
-      usdPkrRate,
       walletProvider,
       walletAccountName,
       walletNumber,
@@ -441,13 +410,12 @@ export async function updatePaymentSettings(db, user, input) {
       `INSERT INTO platform_payment_config (
         id, account_holder_name, bank_provider, account_number, supported_currency, usd_pkr_rate,
         wallet_provider, wallet_account_name, wallet_number, updated_by, updated_at
-      ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES ('default', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
     ).run(
       accountHolderName,
       bankProvider,
       accountNumber,
       supportedCurrency,
-      usdPkrRate,
       walletProvider,
       walletAccountName,
       walletNumber,
@@ -458,8 +426,8 @@ export async function updatePaymentSettings(db, user, input) {
   await recordEvent(db, null, null, 'payment_settings_updated', {
     by: user.email,
     supportedCurrency,
-    hasUsdPkrRate: usdPkrRate !== null,
-    walletConfigured: hasAnyWallet,
+    walletNumber,
+    bankConfigured: hasAnyBank,
   });
   return { settings: await readPaymentConfig(db) };
 }
@@ -495,31 +463,25 @@ export async function manualPaymentView(db, user, session) {
 
 export async function submitManualPayment(db, user, session, input) {
   const referenceId = clip(input.referenceId, 80);
-  const paymentMethod = clip(input.paymentMethod || 'bank_transfer', 30).toLowerCase();
-  const paymentCurrency = clip(input.paymentCurrency || 'USD', 10).toUpperCase();
-  const reportedAmount = Number(input.reportedAmount);
+  const paymentMethod = clip(input.paymentMethod || 'easypaisa', 30).toLowerCase();
+  const paymentCurrency = clip(input.paymentCurrency || SUBSCRIPTION_CURRENCY, 10).toUpperCase();
+  const rawReportedAmount = input.reportedAmount;
   const senderName = clip(input.senderName, 120);
   const senderAccount = clip(input.senderAccount, 80);
   const recipientEntered = clip(input.recipientEntered, 120);
   const paymentDate = clip(input.paymentDate, 60);
-  const receiptConfirmedSuccess = Boolean(input.receiptConfirmedSuccess);
+  const receiptConfirmedSuccess = input.receiptConfirmedSuccess !== false;
 
   assertNoSensitiveCardCodes([referenceId, senderName, senderAccount, recipientEntered, paymentDate]);
 
-  if (!['bank_transfer', 'mobile_wallet'].includes(paymentMethod)) {
-    throw new HttpError(400, 'Choose an available payment method.', 'VALIDATION');
+  if (!['easypaisa', 'jazzcash', 'bank_transfer', 'mobile_wallet'].includes(paymentMethod)) {
+    throw new HttpError(400, 'Choose Easypaisa or JazzCash.', 'VALIDATION');
   }
   if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{3,79}$/.test(referenceId)) {
     throw new HttpError(400, 'Enter a valid transaction or reference ID (4-80 characters).', 'VALIDATION');
   }
-  if (!['USD', 'PKR'].includes(paymentCurrency)) {
-    throw new HttpError(400, 'Choose USD or PKR for the payment currency.', 'VALIDATION');
-  }
-  if (!Number.isFinite(reportedAmount) || reportedAmount <= 0 || reportedAmount > 100_000_000) {
-    throw new HttpError(400, 'Enter the exact payment amount you transferred.', 'VALIDATION');
-  }
-  if (senderName.length < 2) {
-    throw new HttpError(400, 'Enter the sender name shown on the receipt.', 'VALIDATION');
+  if (paymentCurrency !== SUBSCRIPTION_CURRENCY) {
+    throw new HttpError(400, 'Subscription payments are accepted in PKR only.', 'VALIDATION');
   }
 
   const receipt = decodeReceipt(input.receipt);
@@ -530,29 +492,15 @@ export async function submitManualPayment(db, user, session, input) {
       throw new HttpError(403, 'Only an owner or admin can submit a subscription payment.', 'FORBIDDEN');
     }
     const config = await readPaymentConfig(db);
-    if (!config.configured) {
-      throw new HttpError(
-        503,
-        'Manual payment recipient details are not configured yet. Real payments are disabled until configured by an administrator.',
-        'PAYMENT_CONFIG_INCOMPLETE'
-      );
-    }
-    if (paymentMethod === 'mobile_wallet' && !config.walletConfigured) {
-      throw new HttpError(400, 'Mobile wallet payments are not configured.', 'PAYMENT_METHOD_UNAVAILABLE');
-    }
-    if (paymentCurrency === 'PKR' && !config.pkrConfigured) {
-      throw new HttpError(
-        400,
-        'A transparent USD to PKR exchange rate must be configured by the platform administrator before accepting PKR payments.',
-        'EXCHANGE_RATE_NOT_CONFIGURED'
-      );
+    if (paymentMethod === 'bank_transfer' && !config.bankConfigured) {
+      throw new HttpError(400, 'Bank transfer is not configured. Use Easypaisa or JazzCash.', 'PAYMENT_METHOD_UNAVAILABLE');
     }
 
     const plan = await payablePlan(db, subscription);
     const open = await db.prepare(
       `SELECT id FROM manual_payment_requests WHERE organization_id = ? AND status IN ('pending', 'approved', 'otp_pending')`
     ).get(org.id);
-    if (open) throw new HttpError(409, 'A payment request is already open for this workspace.', 'PAYMENT_OPEN');
+    if (open) throw new HttpError(409, 'A payment request is already pending verification for this workspace.', 'PAYMENT_OPEN');
 
     const normalizedRef = referenceId.trim().toUpperCase();
     const sameRefs = await db.prepare(
@@ -571,16 +519,14 @@ export async function submitManualPayment(db, user, session, input) {
       throw new HttpError(409, 'This transaction reference has already been used. Duplicate transaction IDs are not allowed.', 'DUPLICATE_REFERENCE');
     }
 
-    const planUsd = round2(plan.priceCents / 100);
-    const exchangeRateUsed = paymentCurrency === 'PKR' ? config.usdPkrRate : (config.usdPkrRate || null);
-    const expectedCurrency = paymentCurrency;
-    const expectedAmount = paymentCurrency === 'PKR' ? round2(planUsd * config.usdPkrRate) : planUsd;
-    const normalizedReportedAmount = round2(reportedAmount);
+    const expectedAmount = round2(plan.priceCents / 100);
+    const parsedReported = rawReportedAmount === '' || rawReportedAmount == null ? expectedAmount : Number(rawReportedAmount);
+    if (!Number.isFinite(parsedReported) || parsedReported <= 0 || parsedReported > 100_000_000) {
+      throw new HttpError(400, 'Enter the exact payment amount in PKR.', 'VALIDATION');
+    }
+    const normalizedReportedAmount = round2(parsedReported);
 
     const systemFlags = [];
-    if (!config.supportedCurrencies.includes(paymentCurrency)) {
-      systemFlags.push('currency_mismatch');
-    }
     let amountStatus = 'exact';
     if (normalizedReportedAmount < expectedAmount - 0.01) {
       amountStatus = 'underpayment';
@@ -588,27 +534,20 @@ export async function submitManualPayment(db, user, session, input) {
     } else if (normalizedReportedAmount > expectedAmount + 0.01) {
       amountStatus = 'overpayment';
       systemFlags.push('overpayment', 'amount_mismatch');
-    } else if (systemFlags.includes('currency_mismatch')) {
-      amountStatus = 'currency_mismatch';
     }
 
+    const targetNumber = paymentMethod === 'bank_transfer' ? config.accountNumber : config.receiverNumber;
+    const effectiveRecipient = recipientEntered || targetNumber;
     if (recipientEntered) {
-      const targetNumber = paymentMethod === 'mobile_wallet' ? config.walletNumber : config.accountNumber;
-      const targetBank = paymentMethod === 'mobile_wallet' ? config.walletProvider : config.bankProvider;
-      const targetHolder = paymentMethod === 'mobile_wallet' ? config.walletAccountName : config.accountHolderName;
+      const enteredDigits = recipientEntered.replace(/\D/g, '');
+      const targetDigits = String(targetNumber || '').replace(/\D/g, '');
       const enteredNorm = normalizeComparison(recipientEntered);
       const acctNorm = normalizeComparison(targetNumber);
-      const bankNorm = normalizeComparison(targetBank);
-      const holderNorm = normalizeComparison(targetHolder);
-      const matchesAccount = enteredNorm && acctNorm && (enteredNorm === acctNorm || enteredNorm.includes(acctNorm) || acctNorm.includes(enteredNorm));
-      const matchesHolderOrBank = enteredNorm && ((holderNorm && enteredNorm.includes(holderNorm)) || (bankNorm && enteredNorm.includes(bankNorm)));
-      if (!matchesAccount && !matchesHolderOrBank) {
+      const matchesAccount = (enteredDigits && targetDigits && (enteredDigits.endsWith(targetDigits.slice(-10)) || targetDigits.endsWith(enteredDigits.slice(-10))))
+        || (enteredNorm && acctNorm && (enteredNorm === acctNorm || enteredNorm.includes(acctNorm) || acctNorm.includes(enteredNorm)));
+      if (!matchesAccount) {
         systemFlags.push('wrong_recipient');
       }
-    }
-
-    if (!senderName || !senderAccount || !paymentDate || !receiptConfirmedSuccess) {
-      systemFlags.push('incomplete_receipt');
     }
 
     if (sameRefs.length > 0) {
@@ -621,13 +560,15 @@ export async function submitManualPayment(db, user, session, input) {
 
     const finalFlags = dedupeFlags(systemFlags);
     const id = randomUUID();
+    const effectiveDate = paymentDate || nowIso().slice(0, 16);
+    const effectiveSender = senderName || user.full_name || user.email;
     await db.prepare(
       `INSERT INTO manual_payment_requests (
         id, organization_id, user_id, subscription_id, plan_id, amount_cents, currency,
         expected_amount, expected_currency, reported_amount, reported_currency, exchange_rate_used, amount_status,
         payment_method, status, reference_id, sender_name, sender_account, recipient_entered, payment_date, receipt_status_claimed,
         receipt_name, receipt_mime, receipt_data, system_flags_json, admin_flags_json, otp_attempts, resend_count, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, 0, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 0, 0, ?)`
     ).run(
       id,
       org.id,
@@ -635,19 +576,18 @@ export async function submitManualPayment(db, user, session, input) {
       subscription.id,
       plan.id,
       plan.priceCents,
-      paymentCurrency,
+      SUBSCRIPTION_CURRENCY,
       expectedAmount,
-      expectedCurrency,
+      SUBSCRIPTION_CURRENCY,
       normalizedReportedAmount,
-      paymentCurrency,
-      exchangeRateUsed,
+      SUBSCRIPTION_CURRENCY,
       amountStatus,
       paymentMethod,
       referenceId,
-      senderName,
+      effectiveSender,
       senderAccount,
-      recipientEntered,
-      paymentDate,
+      effectiveRecipient,
+      effectiveDate,
       receiptConfirmedSuccess ? 1 : 0,
       receipt.name,
       receipt.mime,
@@ -658,7 +598,8 @@ export async function submitManualPayment(db, user, session, input) {
     await recordEvent(db, org.id, subscription.id, 'manual_payment_submitted', {
       requestId: id,
       planId: plan.id,
-      reportedCurrency: paymentCurrency,
+      paymentMethod,
+      reportedCurrency: SUBSCRIPTION_CURRENCY,
       reportedAmount: normalizedReportedAmount,
       expectedAmount,
       amountStatus,
@@ -695,15 +636,14 @@ export async function listManualPayments(db, user) {
         organizationName: row.organization_name,
         userEmail: row.user_email,
         planId: row.plan_id,
-        amountUsd: row.amount_cents / 100,
-        currency: row.currency,
+        amountPkr: row.amount_cents / 100,
+        currency: row.currency || SUBSCRIPTION_CURRENCY,
         expectedAmount: row.expected_amount != null ? Number(row.expected_amount) : row.amount_cents / 100,
-        expectedCurrency: row.expected_currency || row.currency || 'USD',
+        expectedCurrency: row.expected_currency || SUBSCRIPTION_CURRENCY,
         reportedAmount: row.reported_amount != null ? Number(row.reported_amount) : row.amount_cents / 100,
-        reportedCurrency: row.reported_currency || row.currency || 'USD',
-        exchangeRateUsed: row.exchange_rate_used != null ? Number(row.exchange_rate_used) : null,
+        reportedCurrency: row.reported_currency || SUBSCRIPTION_CURRENCY,
         amountStatus: row.amount_status || 'exact',
-        paymentMethod: row.payment_method || 'bank_transfer',
+        paymentMethod: row.payment_method || 'easypaisa',
         status: row.status,
         referenceId: row.reference_id,
         senderName: row.sender_name || '',
@@ -768,6 +708,46 @@ export async function flagManualPayment(db, admin, requestId, input = {}) {
   });
 }
 
+async function activateApprovedSubscription(db, current, plan, adminEmail) {
+  const ts = nowIso();
+  const expires = addMonths(ts, 1);
+  await db.prepare(
+    `UPDATE billing_payments SET status = 'failed' WHERE organization_id = ? AND status = 'pending'`
+  ).run(current.organization_id);
+  await db.prepare(
+    `UPDATE subscriptions SET
+      plan_id = ?, status = 'active', billing_start = COALESCE(billing_start, ?), next_billing_date = ?, expires_at = ?,
+      payment_status = 'paid', renewal_status = 'manual', provider = ?, provider_subscription_ref = ?, updated_at = ?
+     WHERE id = ? AND organization_id = ?`
+  ).run(plan.id, ts, expires, expires, current.payment_method || 'manual', current.id, ts, current.subscription_id, current.organization_id);
+  await db.prepare(
+    `INSERT INTO billing_payments (
+      id, organization_id, subscription_id, plan_id, amount_cents, currency, status, mode, provider, provider_reference, created_at, confirmed_at
+    ) VALUES (?, ?, ?, ?, ?, 'PKR', 'succeeded', 'manual', ?, ?, ?, ?)`
+  ).run(
+    randomUUID(),
+    current.organization_id,
+    current.subscription_id,
+    plan.id,
+    current.amount_cents,
+    current.payment_method || 'manual',
+    current.reference_id,
+    current.created_at,
+    ts
+  );
+  await db.prepare(
+    `INSERT INTO audit_events (id, organization_id, user_id, action, entity, detail, created_at)
+     VALUES (?, ?, ?, 'subscription.activated', ?, ?, ?)`
+  ).run(
+    randomUUID(),
+    current.organization_id,
+    current.user_id,
+    current.id,
+    `Plan ${plan.name} (PKR ${plan.pricePkr}) activated after admin verification by ${adminEmail}`,
+    ts
+  );
+}
+
 export async function approveManualPayment(db, admin, requestId, input = {}) {
   await assertPlatformAdmin(db, admin);
   const checks = input?.checks && typeof input.checks === 'object' ? input.checks : null;
@@ -781,7 +761,7 @@ export async function approveManualPayment(db, admin, requestId, input = {}) {
   if (!checks || requiredChecks.some((key) => checks[key] !== true)) {
     throw new HttpError(
       400,
-      'Verify actual bank/provider records, amount, recipient, reference, and receipt before approving.',
+      'Verify payment record, amount, recipient, reference, and receipt before approving.',
       'VERIFICATION_CHECKS_REQUIRED'
     );
   }
@@ -805,6 +785,11 @@ export async function approveManualPayment(db, admin, requestId, input = {}) {
       );
     }
 
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(current.user_id);
+    const plan = await readPlan(db, current.plan_id);
+    if (!plan) throw new HttpError(404, 'Plan not found.', 'PLAN_NOT_FOUND');
+
+    const ts = nowIso();
     const sanitizedChecks = {
       bankRecordVerified: true,
       amountVerified: true,
@@ -812,27 +797,47 @@ export async function approveManualPayment(db, admin, requestId, input = {}) {
       referenceVerified: true,
       receiptVerified: true,
       verifiedBy: admin.email,
-      verifiedAt: nowIso(),
+      verifiedAt: ts,
     };
-    const marked = await db.prepare(
+
+    if (requireEmailOtp()) {
+      const marked = await db.prepare(
+        `UPDATE manual_payment_requests
+         SET reviewed_by = ?, reviewed_at = ?, verification_checks_json = ?, admin_notes = COALESCE(?, admin_notes)
+         WHERE id = ? AND status = 'pending'`
+      ).run(admin.id, ts, JSON.stringify(sanitizedChecks), input.notes ? clip(input.notes, 500) : null, requestId);
+      if (!marked.changes) throw new HttpError(409, 'This payment request was already reviewed.', 'PAYMENT_REVIEWED');
+      const code = issueCode();
+      const delivered = await deliverCode(user, plan, code);
+      await storeCode(db, requestId, code, delivered ? 'otp_pending' : 'approved');
+      await recordEvent(db, current.organization_id, current.subscription_id, 'manual_payment_approved', {
+        requestId,
+        emailDelivered: delivered,
+        checks: sanitizedChecks,
+      });
+      const row = await db.prepare('SELECT * FROM manual_payment_requests WHERE id = ?').get(requestId);
+      return { request: publicRequest(row, plan), emailDelivered: delivered, activated: false };
+    }
+
+    const completed = await db.prepare(
       `UPDATE manual_payment_requests
-       SET reviewed_by = ?, reviewed_at = ?, verification_checks_json = ?, admin_notes = COALESCE(?, admin_notes)
+       SET status = 'completed', reviewed_by = ?, reviewed_at = ?, completed_at = ?,
+           verification_checks_json = ?, admin_notes = COALESCE(?, admin_notes), otp_hash = NULL
        WHERE id = ? AND status = 'pending'`
-    ).run(admin.id, nowIso(), JSON.stringify(sanitizedChecks), input.notes ? clip(input.notes, 500) : null, requestId);
-    if (!marked.changes) throw new HttpError(409, 'This payment request was already reviewed.', 'PAYMENT_REVIEWED');
-    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(current.user_id);
-    const plan = await readPlan(db, current.plan_id);
-    if (!plan) throw new HttpError(404, 'Plan not found.', 'PLAN_NOT_FOUND');
-    const code = issueCode();
-    const delivered = await deliverCode(user, plan, code);
-    await storeCode(db, requestId, code, delivered ? 'otp_pending' : 'approved');
-    await recordEvent(db, current.organization_id, current.subscription_id, 'manual_payment_approved', {
+    ).run(admin.id, ts, ts, JSON.stringify(sanitizedChecks), input.notes ? clip(input.notes, 500) : null, requestId);
+    if (!completed.changes) throw new HttpError(409, 'This payment request was already reviewed.', 'PAYMENT_REVIEWED');
+
+    await activateApprovedSubscription(db, current, plan, admin.email);
+    await recordEvent(db, current.organization_id, current.subscription_id, 'manual_payment_completed', {
       requestId,
-      emailDelivered: delivered,
+      planId: plan.id,
+      amountPkr: plan.pricePkr,
+      paymentMethod: current.payment_method,
+      verifiedBy: admin.email,
       checks: sanitizedChecks,
     });
     const row = await db.prepare('SELECT * FROM manual_payment_requests WHERE id = ?').get(requestId);
-    return { request: publicRequest(row, plan), emailDelivered: delivered };
+    return { request: publicRequest(row, plan), emailDelivered: false, activated: true };
   });
 }
 
@@ -923,23 +928,7 @@ export async function verifyManualOtp(db, user, session, codeInput) {
     if (!locked.changes) throw new HttpError(409, 'This payment was already completed.', 'PAYMENT_COMPLETED');
     const plan = await readPlan(db, row.plan_id);
     if (!plan) throw new HttpError(404, 'Plan not found.', 'PLAN_NOT_FOUND');
-    const ts = nowIso();
-    const expires = addMonths(ts, 1);
-    if (!subscription) throw new HttpError(409, 'Choose a plan first.', 'NO_SUBSCRIPTION');
-    await db.prepare(
-      `UPDATE billing_payments SET status = 'failed' WHERE organization_id = ? AND status = 'pending'`
-    ).run(org.id);
-    await db.prepare(
-      `UPDATE subscriptions SET
-        plan_id = ?, status = 'active', billing_start = COALESCE(billing_start, ?), next_billing_date = ?, expires_at = ?,
-        payment_status = 'paid', renewal_status = 'manual', provider = 'manual', provider_subscription_ref = ?, updated_at = ?
-       WHERE id = ? AND organization_id = ?`
-    ).run(plan.id, ts, expires, expires, row.id, ts, subscription.id, org.id);
-    await db.prepare(
-      `INSERT INTO billing_payments (
-        id, organization_id, subscription_id, plan_id, amount_cents, currency, status, mode, provider, provider_reference, created_at, confirmed_at
-      ) VALUES (?, ?, ?, ?, ?, 'USD', 'succeeded', 'manual', 'manual', ?, ?, ?)`
-    ).run(randomUUID(), org.id, subscription.id, plan.id, row.amount_cents, row.reference_id, row.created_at, ts);
+    await activateApprovedSubscription(db, row, plan, 'otp-verified');
     await recordEvent(db, org.id, subscription.id, 'manual_payment_completed', { requestId: row.id, planId: plan.id });
     return { status: 'completed', planId: plan.id };
   });

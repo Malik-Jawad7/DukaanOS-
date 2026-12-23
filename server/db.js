@@ -84,11 +84,22 @@ async function seedPlans(db) {
       popular = ?, highlights_json = ?, features_json = ?, limits_json = ?, sort_order = ?
     WHERE id = ?
   `);
+  // Legacy USD catalogue values are safely migrated once to canonical PKR pricing
+  // without overwriting custom administrator prices or payment history.
+  const LEGACY_USD_CENTS = {
+    starter: 3000,
+    growth: 6000,
+    business: 10000,
+  };
+  const migrateLegacyPrice = db.prepare(`
+    UPDATE subscription_plans SET price_cents = ? WHERE id = ? AND price_cents = ?
+  `);
   for (const [index, plan] of PLANS.entries()) {
+    const priceCents = Math.round(plan.pricePkr * 100);
     await insert.run(
       plan.id,
       plan.name,
-      Math.round(plan.priceUsd * 100),
+      priceCents,
       plan.interval,
       plan.trialDays,
       plan.audience,
@@ -112,6 +123,9 @@ async function seedPlans(db) {
       index,
       plan.id
     );
+    if (LEGACY_USD_CENTS[plan.id] != null) {
+      await migrateLegacyPrice.run(priceCents, plan.id, LEGACY_USD_CENTS[plan.id]);
+    }
   }
 }
 

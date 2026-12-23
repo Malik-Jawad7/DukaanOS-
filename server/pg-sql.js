@@ -30,9 +30,11 @@ export function describeTarget(connectionString) {
 export function poolConfig(connectionString) {
   const value = assertPostgresUrl(connectionString);
   const hostname = new URL(value).hostname;
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   const config = {
     connectionString: value,
-    max: 10,
+    max: isServerless ? 3 : 10,
+    idleTimeoutMillis: isServerless ? 10000 : 30000,
     connectionTimeoutMillis: 15000,
   };
   if (hostname !== 'localhost' && hostname !== '127.0.0.1' && hostname !== '::1') {
