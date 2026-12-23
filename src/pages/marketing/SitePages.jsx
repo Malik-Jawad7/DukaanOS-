@@ -181,7 +181,7 @@ export function PricingPage() {
   return (
     <main className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
       <h1 className="font-display text-4xl font-bold">Pricing</h1>
-      <p className="mt-3 max-w-2xl text-slate-600">All prices are preserved in the catalogue. Currently, the Free plan ($0) and every registered workspace include all Business features with no arbitrary app-level user, product, or record caps.</p>
+      <p className="mt-3 max-w-2xl text-slate-600">Free ($0) and Business ($100/month) unlock every feature. Starter ($30/month) includes core daily tools. Growth ($60/month) adds POS, barcode, purchases, suppliers, payments, advanced reports, warehouses, and stock transfers. Paid plans stay pending until the server confirms payment.</p>
       {loading && <p className="mt-6 text-sm text-slate-500">Loading the pricing catalogue…</p>}
       {error && (
         <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">

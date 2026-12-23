@@ -467,19 +467,19 @@ test('a second signup can still use the free plan without lockouts when plans ar
   assert.equal(session.json.limits.products, null);
 });
 
-test('paid plans stay pending_payment until confirmed while keeping all features unlocked', async () => {
+test('paid plans stay inactive until test confirmation or a signed webhook', async () => {
   const owner = await verifiedUser('paid@shop.test', 'Paid Shop');
   const selected = await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'starter' } });
   assert.equal(selected.status, 200);
   assert.equal(selected.json.payment.status, 'pending');
   assert.equal(selected.json.payment.amountUsd, 30);
 
-  // Payment status stays pending_payment, yet unlocked workspace can access Business features.
-  const beforeConfirm = await owner.send('/api/session');
-  assert.equal(beforeConfirm.json.subscription.status, 'pending_payment');
-  assert.equal(beforeConfirm.json.entitlements.sales, true);
-  assert.equal(beforeConfirm.json.entitlements.audit, true);
-  assert.equal(beforeConfirm.json.entitlements.multiLocation, true);
+  const early = await owner.send('/api/sales', {
+    method: 'POST',
+    body: { items: [{ productId: 'missing', qty: 1 }] },
+  });
+  assert.equal(early.status, 403);
+  assert.equal(early.json.code, 'SUBSCRIPTION_INACTIVE');
 
   const clickOnly = await owner.send('/api/billing/test-confirm', {
     method: 'POST',
@@ -533,7 +533,7 @@ test('paid plans stay pending_payment until confirmed while keeping all features
   assert.equal(events, 1);
 });
 
-test('expired trial records are preserved and workspace remains accessible under free unlock', async () => {
+test('expired subscriptions block writes and preserve workspace records', async () => {
   const owner = await verifiedUser('expire@shop.test', 'Expiring Shop');
   await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
   await owner.send('/api/onboarding', {
@@ -560,14 +560,14 @@ test('expired trial records are preserved and workspace remains accessible under
   );
   const workspace = await owner.send('/api/workspace');
   assert.equal(workspace.json.subscription.status, 'expired');
-  assert.equal(workspace.json.accessMode, 'full');
-  assert.equal(workspace.json.entitlements.sales, true);
+  assert.equal(workspace.json.accessMode, 'readonly');
   assert.equal(workspace.json.products.length, 1);
-  const sale = await owner.send('/api/sales', {
+  const blocked = await owner.send('/api/sales', {
     method: 'POST',
     body: { items: [{ productId: product.json.products[0].id, qty: 1 }], status: 'Paid' },
   });
-  assert.equal(sale.status, 201);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.json.code, 'SUBSCRIPTION_INACTIVE');
 });
 
 test('platform admin routes reject customers and allow the configured admin email', async () => {
@@ -752,7 +752,7 @@ test('returns, receiving, and repeated requests do not duplicate stock', async (
   assert.equal(movements.json.movements.some((row) => row.reason.includes(sale.json.sale.id)), true);
 });
 
-test('registration preserves plan selection while unlocking all Business features and enforcing isolation', async () => {
+test('plan permissions enforce Free (all), Starter (basic), Growth (mid), and Business (all)', async () => {
   const invalid = await client().send('/api/auth/register', {
     method: 'POST',
     body: {
@@ -796,79 +796,142 @@ test('registration preserves plan selection while unlocking all Business feature
     return { guest, signed };
   }
 
-  const starter = await chosenPlan('plan-starter@shop.test', 'starter', 'Starter Shop');
-  assert.equal(starter.signed.json.subscription.planId, 'starter');
-  assert.equal(starter.signed.json.subscription.status, 'pending_payment');
-  assert.equal(starter.signed.json.accessMode, 'full');
-  assert.equal(starter.signed.json.entitlements.sales, true);
-  assert.equal(starter.signed.json.entitlements.purchases, true);
-  assert.equal(starter.signed.json.entitlements.pos, true);
-  assert.equal(starter.signed.json.entitlements.analytics, true);
-  assert.equal(starter.signed.json.entitlements.staff, true);
-  assert.equal(starter.signed.json.entitlements.multiLocation, true);
-  assert.equal(starter.signed.json.entitlements.audit, true);
-  assert.equal(starter.signed.json.limits.products, null);
-  assert.equal(starter.signed.json.limits.members, null);
+  async function activate(account) {
+    const billing = await account.guest.send('/api/billing');
+    assert.equal(billing.status, 200);
+    const current = await account.guest.send('/api/session');
+    const payment = billing.json.history.find((item) => item.status === 'pending' && item.planId === current.json.subscription.planId);
+    assert.ok(payment);
+    const confirmed = await account.guest.send('/api/billing/test-confirm', {
+      method: 'POST',
+      body: { paymentId: payment.id, acknowledgement: 'CONFIRM TEST PAYMENT' },
+    });
+    assert.equal(confirmed.status, 200);
+    const session = await account.guest.send('/api/session');
+    assert.equal(session.json.subscription.status, 'active');
+    return session;
+  }
 
+  // Free ($0): ALL features unlocked, including every Business feature.
   const free = await chosenPlan('plan-trial@shop.test', 'trial', 'Free Shop');
   assert.equal(free.signed.json.subscription.planId, 'trial');
   assert.equal(free.signed.json.subscription.status, 'active');
+  assert.equal(free.signed.json.entitlements.sales, true);
+  assert.equal(free.signed.json.entitlements.pos, true);
   assert.equal(free.signed.json.entitlements.suppliers, true);
+  assert.equal(free.signed.json.entitlements.purchases, true);
+  assert.equal(free.signed.json.entitlements.payments, true);
+  assert.equal(free.signed.json.entitlements.expenses, true);
+  assert.equal(free.signed.json.entitlements.analytics, true);
   assert.equal(free.signed.json.entitlements.warehouses, true);
+  assert.equal(free.signed.json.entitlements.transfers, true);
   assert.equal(free.signed.json.entitlements.multiLocation, true);
-  assert.equal(free.signed.json.entitlements.audit, true);
   assert.equal(free.signed.json.entitlements.staff, true);
+  assert.equal(free.signed.json.entitlements.audit, true);
+  assert.equal(free.signed.json.limits.products, null);
+  assert.equal(free.signed.json.limits.members, null);
 
-  // Free workspace can create customers, suppliers, multiple warehouses, branches, and read audit logs.
   const customer = await free.guest.send('/api/customers', { method: 'POST', body: { name: 'Free Only Customer' } });
   assert.equal(customer.status, 201);
-  const supplier = await free.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Free Supplier' } });
-  assert.equal(supplier.status, 201);
-  const wh1 = await free.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Warehouse 1' } });
-  assert.equal(wh1.status, 201);
-  const wh2 = await free.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Warehouse 2' } });
-  assert.equal(wh2.status, 201);
-  const br1 = await free.guest.send('/api/branches', { method: 'POST', body: { name: 'Branch 1', location: 'Lahore' } });
-  assert.equal(br1.status, 201);
-  const br2 = await free.guest.send('/api/branches', { method: 'POST', body: { name: 'Branch 2', location: 'Karachi' } });
-  assert.equal(br2.status, 201);
+  assert.equal((await free.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Free Supplier' } })).status, 201);
+  assert.equal((await free.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Warehouse 1' } })).status, 201);
+  assert.equal((await free.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Warehouse 2' } })).status, 201);
+  assert.equal((await free.guest.send('/api/branches', { method: 'POST', body: { name: 'Branch 1', location: 'Lahore' } })).status, 201);
+  assert.equal((await free.guest.send('/api/branches', { method: 'POST', body: { name: 'Branch 2', location: 'Karachi' } })).status, 201);
   const audit = await free.guest.send('/api/audit');
   assert.equal(audit.status, 200);
   assert.equal(audit.json.events.some((event) => event.action === 'branch.created'), true);
 
-  // Tenant isolation still strictly blocks cross-workspace reads.
-  const starterView = await starter.guest.send('/api/workspace');
-  assert.equal(starterView.json.customers.some((row) => row.name === 'Free Only Customer'), false);
+  // Starter ($30/mo): pending until confirmed, then basic features only.
+  const starter = await chosenPlan('plan-starter@shop.test', 'starter', 'Starter Shop');
+  assert.equal(starter.signed.json.subscription.planId, 'starter');
+  assert.equal(starter.signed.json.subscription.status, 'pending_payment');
+  assert.equal(starter.signed.json.accessMode, 'setup');
+  assert.equal(starter.signed.json.entitlements.sales, undefined);
+  assert.equal((await starter.guest.send('/api/sales', { method: 'POST', body: { items: [{ productId: 'x', qty: 1 }] } })).status, 403);
+
+  const starterLive = await activate(starter);
+  assert.equal(starterLive.json.entitlements.sales, true);
+  assert.equal(starterLive.json.entitlements.inventory, true);
+  assert.equal(starterLive.json.entitlements.customers, true);
+  assert.equal(starterLive.json.entitlements.reports, true);
+  assert.equal(starterLive.json.entitlements.pos, false);
+  assert.equal(starterLive.json.entitlements.purchases, false);
+  assert.equal(starterLive.json.entitlements.suppliers, false);
+  assert.equal(starterLive.json.entitlements.expenses, false);
+  assert.equal(starterLive.json.entitlements.payments, false);
+  assert.equal(starterLive.json.entitlements.analytics, false);
+  assert.equal(starterLive.json.entitlements.warehouses, false);
+  assert.equal(starterLive.json.entitlements.multiLocation, false);
+  assert.equal(starterLive.json.entitlements.staff, false);
+  assert.equal(starterLive.json.entitlements.audit, false);
+
+  assert.equal((await starter.guest.send('/api/products', { method: 'POST', body: { name: 'Tea', sku: 'S-TEA', sellingPrice: 100, purchasePrice: 60, stock: 5, minStock: 1 } })).status, 201);
+  assert.equal((await starter.guest.send('/api/customers', { method: 'POST', body: { name: 'Starter Customer' } })).status, 201);
+  const sBlockedSupplier = await starter.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Locked Supplier' } });
+  assert.equal(sBlockedSupplier.status, 403);
+  assert.equal(sBlockedSupplier.json.code, 'FEATURE_NOT_IN_PLAN');
+  assert.equal((await starter.guest.send('/api/expenses', { method: 'POST', body: { title: 'Rent', amount: 100 } })).status, 403);
+  assert.equal((await starter.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Back Room' } })).status, 403);
+  assert.equal((await starter.guest.send('/api/products/barcode/12345')).status, 403);
+  assert.equal((await starter.guest.send('/api/audit')).status, 403);
+  assert.equal((await starter.guest.send('/api/branches', { method: 'POST', body: { name: 'Second' } })).status, 403);
+
+  // Dashboard summary zeroes locked supplier payables on Starter while keeping sales/stock metrics.
+  const starterSummary = await starter.guest.send('/api/dashboard/summary');
+  assert.equal(starterSummary.status, 200);
+  assert.equal(starterSummary.json.productCount, 1);
+  assert.equal(starterSummary.json.supplierPayables, 0);
+
+  // Growth ($60/mo): Starter + POS, barcode, purchases, suppliers, payments, expenses, advanced reports, warehouses, transfers.
+  const growth = await chosenPlan('plan-growth@shop.test', 'growth', 'Growth Shop');
+  const growthLive = await activate(growth);
+  assert.equal(growthLive.json.entitlements.pos, true);
+  assert.equal(growthLive.json.entitlements.purchases, true);
+  assert.equal(growthLive.json.entitlements.suppliers, true);
+  assert.equal(growthLive.json.entitlements.payments, true);
+  assert.equal(growthLive.json.entitlements.expenses, true);
+  assert.equal(growthLive.json.entitlements.analytics, true);
+  assert.equal(growthLive.json.entitlements.export, true);
+  assert.equal(growthLive.json.entitlements.warehouses, true);
+  assert.equal(growthLive.json.entitlements.transfers, true);
+  assert.equal(growthLive.json.entitlements.multiLocation, false);
+  assert.equal(growthLive.json.entitlements.staff, false);
+  assert.equal(growthLive.json.entitlements.audit, false);
+
+  assert.equal((await growth.guest.send('/api/suppliers', { method: 'POST', body: { name: 'Growth Supplier' } })).status, 201);
+  assert.equal((await growth.guest.send('/api/warehouses', { method: 'POST', body: { name: 'Growth WH' } })).status, 201);
+  assert.equal((await growth.guest.send('/api/branches', { method: 'POST', body: { name: 'Locked Branch' } })).status, 403);
+  assert.equal((await growth.guest.send('/api/members', { method: 'POST', body: { email: 'plan-starter@shop.test', role: 'staff' } })).status, 403);
+  assert.equal((await growth.guest.send('/api/audit')).status, 403);
+
+  // Business ($100/mo): ALL features unlocked.
+  const business = await chosenPlan('plan-business@shop.test', 'business', 'Business Shop');
+  const businessLive = await activate(business);
+  assert.equal(businessLive.json.entitlements.multiLocation, true);
+  assert.equal(businessLive.json.entitlements.staff, true);
+  assert.equal(businessLive.json.entitlements.audit, true);
+  assert.equal(businessLive.json.entitlements.consolidated, true);
+  assert.equal(businessLive.json.entitlements.advancedInventory, true);
+  assert.equal((await business.guest.send('/api/branches', { method: 'POST', body: { name: 'Main Branch', location: 'Lahore' } })).status, 201);
+  assert.equal((await business.guest.send('/api/audit')).status, 200);
+
+  // Tenant isolation holds across plans.
   const stolen = await starter.guest.send(`/api/customers/${customer.json.customer.id}`);
   assert.equal(stolen.status, 404);
-  const starterAudit = await starter.guest.send('/api/audit');
-  assert.equal(starterAudit.status, 200);
-  assert.equal(starterAudit.json.events.some((event) => event.detail === 'Branch 1'), false);
-
-  // Paginated list endpoints and SQL dashboard summary respect tenant isolation.
   const p1 = await free.guest.send('/api/products', {
     method: 'POST',
     body: { name: 'Scalable Oil', sku: 'OIL-1', barcode: '890123456', sellingPrice: 500, purchasePrice: 350, stock: 2, minStock: 5 },
   });
   assert.equal(p1.status, 201);
-  const barcodeHit = await free.guest.send('/api/products/barcode/890123456');
-  assert.equal(barcodeHit.status, 200);
-  assert.equal(barcodeHit.json.product.sku, 'OIL-1');
-  const otherBarcode = await starter.guest.send('/api/products/barcode/890123456');
-  assert.equal(otherBarcode.status, 404);
-
+  assert.equal((await free.guest.send('/api/products/barcode/890123456')).status, 200);
+  assert.equal((await growth.guest.send('/api/products/barcode/890123456')).status, 404);
   const page = await free.guest.send('/api/products?limit=1&offset=0');
   assert.equal(page.status, 200);
   assert.equal(page.json.items.length, 1);
-  assert.equal(page.json.total, 1);
   const summary = await free.guest.send('/api/dashboard/summary');
   assert.equal(summary.status, 200);
   assert.equal(summary.json.stockAlerts, 1);
-  assert.equal(summary.json.productCount, 1);
-  const otherSummary = await starter.guest.send('/api/dashboard/summary');
-  assert.equal(otherSummary.status, 200);
-  assert.equal(otherSummary.json.productCount, 0);
-  assert.equal(otherSummary.json.stockAlerts, 0);
 });
 
 test('session refresh revokes the previous cookie and health reports readiness', async () => {
@@ -1292,9 +1355,11 @@ test('manual payment enforces recipient config, FX rate, amount/receipt/duplicat
   const live = await payer.send('/api/session');
   assert.equal(live.json.subscription.status, 'active');
   assert.equal(live.json.subscription.planId, 'starter');
-  assert.equal(live.json.entitlements.expenses, true);
-  assert.equal(live.json.entitlements.purchases, true);
-  assert.equal(live.json.entitlements.staff, true);
+  assert.equal(live.json.entitlements.sales, true);
+  assert.equal(live.json.entitlements.purchases, false);
+  assert.equal(live.json.entitlements.expenses, false);
+  const blocked = await payer.send('/api/suppliers', { method: 'POST', body: { name: 'Still locked' } });
+  assert.equal(blocked.status, 403);
 
   const rejectedUser = await verifiedUser('pay-reject@shop.test', 'Reject Shop');
   await rejectedUser.send('/api/billing/select', { method: 'POST', body: { planId: 'growth' } });

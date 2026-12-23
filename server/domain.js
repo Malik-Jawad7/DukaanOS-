@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PAYMENT_METHODS, SALE_PAYMENT_METHODS } from '../shared/paymentMethods.js';
-import { ALL_FEATURES, UNLIMITED_LIMITS } from '../shared/plans.js';
+import { ALL_FEATURES, UNLIMITED_LIMITS, requiredPlanLabel } from '../shared/plans.js';
 import { withTransaction } from './db.js';
 import { sendMail } from './mail.js';
 import {
@@ -27,7 +27,7 @@ import {
 } from './security.js';
 
 function plansEnforced() {
-  return process.env.DUKAANOS_ENFORCE_PLANS === 'true';
+  return process.env.DUKAANOS_ENFORCE_PLANS !== 'false';
 }
 
 export function parsePagination(query, { defaultLimit = 200, maxLimit = 500 } = {}) {
@@ -256,15 +256,21 @@ export async function sessionView(db, user, session) {
   const plan = subscription ? await readPlan(db, subscription.plan_id) : null;
   const rawAccessMode = accessModeOf(org, subscription);
   const enforce = plansEnforced();
+  const isFreePlan = subscription?.plan_id === 'trial';
   const unlocked = !enforce && org && rawAccessMode !== 'blocked';
   const accessMode = unlocked ? 'full' : rawAccessMode;
-  const planFeatures = unlocked ? { ...ALL_FEATURES } : (plan?.features || {});
+  const planFeatures = unlocked
+    ? { ...ALL_FEATURES }
+    : (isFreePlan ? { ...ALL_FEATURES } : (plan?.features || {}));
+  // Active and read-only workspaces receive their plan's exact feature set.
+  // Free ($0) includes every Business feature. Unpaid pending_payment plans
+  // keep planFeatures for the UI while locking mutations until confirmed.
   const entitlements = unlocked
     ? { ...ALL_FEATURES }
     : (rawAccessMode === 'full' || rawAccessMode === 'readonly' ? planFeatures : {});
   const limits = unlocked
     ? { ...UNLIMITED_LIMITS }
-    : (rawAccessMode === 'full' || rawAccessMode === 'readonly' ? (plan?.limits || {}) : {});
+    : (rawAccessMode === 'full' || rawAccessMode === 'readonly' ? (plan?.limits || { ...UNLIMITED_LIMITS }) : {});
   const view = {
     user: await toUser(db, user),
     organization: org ? { ...toBusiness(org), role: membership?.role } : null,
@@ -312,7 +318,11 @@ function assertFeature(ctx, feature) {
     throw new HttpError(403, 'An active subscription is required for this action.', 'SUBSCRIPTION_INACTIVE');
   }
   if (!ctx.entitlements?.[feature]) {
-    throw new HttpError(403, 'This feature is not included in the current plan.', 'FEATURE_NOT_IN_PLAN');
+    throw new HttpError(
+      403,
+      `This feature requires ${requiredPlanLabel(feature)} or Free ($0) / Business access. Upgrade your plan to unlock it.`,
+      'FEATURE_NOT_IN_PLAN'
+    );
   }
 }
 
@@ -325,7 +335,11 @@ function assertReadable(ctx, feature) {
     throw new HttpError(403, 'An active subscription is required for this action.', 'SUBSCRIPTION_INACTIVE');
   }
   if (!ctx.entitlements?.[feature]) {
-    throw new HttpError(403, 'This feature is not included in the current plan.', 'FEATURE_NOT_IN_PLAN');
+    throw new HttpError(
+      403,
+      `This feature requires ${requiredPlanLabel(feature)} or Free ($0) / Business access. Upgrade your plan to unlock it.`,
+      'FEATURE_NOT_IN_PLAN'
+    );
   }
 }
 
@@ -423,42 +437,20 @@ async function provisionWorkspace(db, user) {
 }
 
 async function attachSignupPlan(db, user, org, planId) {
-  const selected = str(planId, 40) || (!plansEnforced() ? 'trial' : '');
-  if (!selected) return;
+  const selected = str(planId, 40) || 'trial';
   const plan = await readPlan(db, selected);
   if (!plan?.active) throw new HttpError(400, 'That plan is not available.', 'PLAN_NOT_FOUND');
   if (await db.prepare('SELECT id FROM subscriptions WHERE organization_id = ?').get(org.id)) return;
   const ts = nowIso();
   if (plan.id === 'trial') {
-    if (!plansEnforced()) {
-      const subId = randomUUID();
-      await db.prepare(
-        `INSERT INTO subscriptions (
-          id, organization_id, plan_id, status, billing_start,
-          payment_status, renewal_status, provider, created_at, updated_at
-        ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
-      ).run(subId, org.id, ts, ts, ts);
-      await recordEvent(db, org.id, subId, 'free_plan_activated', { unlocked: true });
-      return;
-    }
-    if (await db.prepare('SELECT email FROM trial_claims WHERE email = ?').get(user.email)) {
-      throw new HttpError(409, 'This email has already used the one-time free trial.', 'TRIAL_ALREADY_USED');
-    }
-    const trialEnd = addDays(ts, plan.trialDays || 7);
     const subId = randomUUID();
     await db.prepare(
       `INSERT INTO subscriptions (
-        id, organization_id, plan_id, status, trial_start, trial_end, expires_at,
+        id, organization_id, plan_id, status, billing_start,
         payment_status, renewal_status, provider, created_at, updated_at
-      ) VALUES (?, ?, 'trial', 'trialing', ?, ?, ?, 'none', 'none', 'none', ?, ?)`
-    ).run(subId, org.id, ts, trialEnd, trialEnd, ts, ts);
-    await db.prepare('INSERT INTO trial_claims (email, user_id, organization_id, claimed_at) VALUES (?, ?, ?, ?)').run(
-      user.email,
-      user.id,
-      org.id,
-      ts
-    );
-    await recordEvent(db, org.id, subId, 'trial_started', { trialEnd });
+      ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
+    ).run(subId, org.id, ts, ts, ts);
+    await recordEvent(db, org.id, subId, 'free_plan_activated', { allFeatures: true });
     return;
   }
   const subId = randomUUID();
@@ -753,58 +745,24 @@ export async function selectPlan(db, user, session, planId) {
     sub = await refreshSubscription(db, sub);
 
     if (plan.id === 'trial') {
-      if (!plansEnforced()) {
-        const ts = nowIso();
-        if (!sub) {
-          const subId = randomUUID();
-          await db.prepare(
-            `INSERT INTO subscriptions (
-              id, organization_id, plan_id, status, billing_start,
-              payment_status, renewal_status, provider, created_at, updated_at
-            ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
-          ).run(subId, org.id, ts, ts, ts);
-          sub = { id: subId };
-        } else if (['pending_payment', 'expired', 'cancelled', 'trialing'].includes(sub.status)) {
-          await db.prepare(
-            `UPDATE subscriptions SET plan_id = 'trial', status = 'active', billing_start = COALESCE(billing_start, ?),
-              payment_status = 'none', updated_at = ? WHERE id = ?`
-          ).run(ts, ts, sub.id);
-        }
-        await recordEvent(db, org.id, sub.id, 'free_plan_activated', { unlocked: true });
-        return { next: org.onboarding_completed ? 'dashboard' : 'onboarding', organizationId: org.id };
-      }
-      if (sub && !['pending_payment'].includes(sub.status)) {
-        throw new HttpError(409, 'This workspace already has a subscription. Renew or change it from billing.', 'TRIAL_UNAVAILABLE');
-      }
-      const claim = await db.prepare('SELECT email FROM trial_claims WHERE email = ?').get(user.email);
-      if (claim) {
-        throw new HttpError(409, 'This email has already used the one-time free trial.', 'TRIAL_ALREADY_USED');
-      }
       const ts = nowIso();
-      const trialEnd = addDays(ts, plan.trialDays || 7);
       if (!sub) {
         const subId = randomUUID();
         await db.prepare(
           `INSERT INTO subscriptions (
-            id, organization_id, plan_id, status, trial_start, trial_end, expires_at,
+            id, organization_id, plan_id, status, billing_start,
             payment_status, renewal_status, provider, created_at, updated_at
-          ) VALUES (?, ?, 'trial', 'trialing', ?, ?, ?, 'none', 'none', 'none', ?, ?)`
-        ).run(subId, org.id, ts, trialEnd, trialEnd, ts, ts);
+          ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
+        ).run(subId, org.id, ts, ts, ts);
         sub = { id: subId };
       } else {
         await db.prepare(
-          `UPDATE subscriptions SET plan_id = 'trial', status = 'trialing', trial_start = ?, trial_end = ?, expires_at = ?,
+          `UPDATE subscriptions SET plan_id = 'trial', status = 'active', billing_start = COALESCE(billing_start, ?),
             payment_status = 'none', updated_at = ? WHERE id = ?`
-        ).run(ts, trialEnd, trialEnd, ts, sub.id);
+        ).run(ts, ts, sub.id);
       }
-      await db.prepare('INSERT INTO trial_claims (email, user_id, organization_id, claimed_at) VALUES (?, ?, ?, ?)').run(
-        user.email,
-        user.id,
-        org.id,
-        ts
-      );
-      await recordEvent(db, org.id, sub.id, 'trial_started', { trialEnd });
-      return { next: 'onboarding', organizationId: org.id };
+      await recordEvent(db, org.id, sub.id, 'free_plan_activated', { allFeatures: true });
+      return { next: org.onboarding_completed ? 'dashboard' : 'onboarding', organizationId: org.id };
     }
 
     const ts = nowIso();
@@ -818,7 +776,7 @@ export async function selectPlan(db, user, session, planId) {
       sub = { id: subId, status: 'pending_payment', billing_start: null };
     } else if (sub.status === 'pending_payment' && !sub.billing_start) {
       await db.prepare('UPDATE subscriptions SET plan_id = ?, updated_at = ? WHERE id = ?').run(plan.id, ts, sub.id);
-    } else if (!plansEnforced() && sub.plan_id === 'trial' && plan.id !== 'trial') {
+    } else if (sub.plan_id === 'trial' && plan.id !== 'trial') {
       await db.prepare(
         `UPDATE subscriptions SET plan_id = ?, status = 'pending_payment', payment_status = 'unpaid',
           renewal_status = 'pending', updated_at = ? WHERE id = ?`
@@ -1275,54 +1233,68 @@ export async function workspaceBundle(db, user, session, options = {}) {
 
 export async function dashboardSummary(db, user, session, { date } = {}) {
   const ctx = await orgContext(db, user, session);
-  assertReadable(ctx, 'reports');
   const orgId = ctx.raw.org.id;
+  const allow = (feature) => !plansEnforced() || Boolean(ctx.entitlements?.[feature]);
   const today = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : nowIso().slice(0, 10);
   const [salesToday, productStats, customerStats, supplierStats, paymentCash, saleCash, purchaseCash] = await Promise.all([
-    db.prepare(
-      `SELECT COALESCE(SUM(total), 0) AS total, COUNT(*) AS count
-       FROM sales WHERE organization_id = ? AND date = ? AND status != 'Returned'`
-    ).get(orgId, today),
-    db.prepare(
-      `SELECT COUNT(*) AS productCount,
-              COALESCE(SUM(CASE WHEN stock <= min_stock THEN 1 ELSE 0 END), 0) AS lowStock
-       FROM inventory WHERE organization_id = ?`
-    ).get(orgId),
-    db.prepare(
-      `SELECT COALESCE(SUM(outstanding_balance), 0) AS receivables, COUNT(*) AS count
-       FROM customers WHERE organization_id = ?`
-    ).get(orgId),
-    db.prepare(
-      `SELECT COALESCE(SUM(outstanding_payable), 0) AS payables, COUNT(*) AS count
-       FROM suppliers WHERE organization_id = ?`
-    ).get(orgId),
-    db.prepare(
-      `SELECT COALESCE(SUM(CASE WHEN direction = 'received' AND status = 'Completed' THEN amount_received ELSE 0 END), 0) AS inflow,
-              COALESCE(SUM(CASE WHEN direction = 'sent' AND status = 'Completed' THEN amount_paid ELSE 0 END), 0) AS outflow
-       FROM payments WHERE organization_id = ?`
-    ).get(orgId),
-    db.prepare(
-      `SELECT COALESCE(SUM(
-         CASE
-           WHEN status = 'Paid' THEN total
-           WHEN status = 'Partial' THEN total - ROUND(total * 0.5)
-           ELSE 0
-         END
-       ), 0) AS settled
-       FROM sales
-       WHERE organization_id = ? AND status != 'Returned' AND LOWER(COALESCE(payment_method, '')) NOT LIKE 'credit%'`
-    ).get(orgId),
-    db.prepare(
-      `SELECT COALESCE(SUM(
-         CASE
-           WHEN payment_status = 'Paid' THEN total_cost
-           WHEN payment_status = 'Partial' THEN total_cost - ROUND(total_cost * 0.5)
-           ELSE 0
-         END
-       ), 0) AS settled
-       FROM purchases
-       WHERE organization_id = ? AND payment_status != 'Returned'`
-    ).get(orgId),
+    allow('sales')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(total), 0) AS total, COUNT(*) AS count
+           FROM sales WHERE organization_id = ? AND date = ? AND status != 'Returned'`
+        ).get(orgId, today)
+      : { total: 0, count: 0 },
+    allow('inventory')
+      ? db.prepare(
+          `SELECT COUNT(*) AS productCount,
+                  COALESCE(SUM(CASE WHEN stock <= min_stock THEN 1 ELSE 0 END), 0) AS lowStock
+           FROM inventory WHERE organization_id = ?`
+        ).get(orgId)
+      : { productCount: 0, lowStock: 0 },
+    allow('customers')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(outstanding_balance), 0) AS receivables, COUNT(*) AS count
+           FROM customers WHERE organization_id = ?`
+        ).get(orgId)
+      : { receivables: 0, count: 0 },
+    allow('suppliers')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(outstanding_payable), 0) AS payables, COUNT(*) AS count
+           FROM suppliers WHERE organization_id = ?`
+        ).get(orgId)
+      : { payables: 0, count: 0 },
+    allow('payments')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(CASE WHEN direction = 'received' AND status = 'Completed' THEN amount_received ELSE 0 END), 0) AS inflow,
+                  COALESCE(SUM(CASE WHEN direction = 'sent' AND status = 'Completed' THEN amount_paid ELSE 0 END), 0) AS outflow
+           FROM payments WHERE organization_id = ?`
+        ).get(orgId)
+      : { inflow: 0, outflow: 0 },
+    allow('sales')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(
+             CASE
+               WHEN status = 'Paid' THEN total
+               WHEN status = 'Partial' THEN total - ROUND(total * 0.5)
+               ELSE 0
+             END
+           ), 0) AS settled
+           FROM sales
+           WHERE organization_id = ? AND status != 'Returned' AND LOWER(COALESCE(payment_method, '')) NOT LIKE 'credit%'`
+        ).get(orgId)
+      : { settled: 0 },
+    allow('purchases')
+      ? db.prepare(
+          `SELECT COALESCE(SUM(
+             CASE
+               WHEN payment_status = 'Paid' THEN total_cost
+               WHEN payment_status = 'Partial' THEN total_cost - ROUND(total_cost * 0.5)
+               ELSE 0
+             END
+           ), 0) AS settled
+           FROM purchases
+           WHERE organization_id = ? AND payment_status != 'Returned'`
+        ).get(orgId)
+      : { settled: 0 },
   ]);
   const openingCash = Number(ctx.raw.org.cash_balance || 0);
   const cashBalance = openingCash

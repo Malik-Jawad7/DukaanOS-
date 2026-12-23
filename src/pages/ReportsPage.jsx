@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ResponsiveContainer,
   BarChart,
@@ -9,7 +10,8 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { FileSpreadsheet, Printer, TrendingUp, ShoppingBag, Boxes, Wallet } from 'lucide-react';
+import { ArrowUpRight, FileSpreadsheet, Lock, Printer, TrendingUp, ShoppingBag, Boxes, Wallet } from 'lucide-react';
+import { requiredPlanLabel } from '../../shared/plans.js';
 import { useApp, calcSaleTotals } from '../context/AppContext';
 import { documentHtml, printDocument } from '../lib/printDocument';
 import { buildActivitySeries } from '../lib/series';
@@ -21,27 +23,22 @@ import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
 
 const REPORT_TABS = [
-  { id: 'pnl', label: 'Profit & Loss', icon: TrendingUp },
-  { id: 'sales', label: 'Sales Report', icon: TrendingUp },
-  { id: 'purchases', label: 'Purchase Report', icon: ShoppingBag },
-  { id: 'inventory', label: 'Inventory Report', icon: Boxes },
-  { id: 'expenses', label: 'Expense Report', icon: Wallet },
+  { id: 'pnl', label: 'Profit & Loss', icon: TrendingUp, feature: 'analytics' },
+  { id: 'sales', label: 'Sales Report', icon: TrendingUp, feature: 'sales' },
+  { id: 'purchases', label: 'Purchase Report', icon: ShoppingBag, feature: 'purchases' },
+  { id: 'inventory', label: 'Inventory Report', icon: Boxes, feature: 'inventory' },
+  { id: 'expenses', label: 'Expense Report', icon: Wallet, feature: 'expenses' },
 ];
 
 export default function ReportsPage() {
   const { sales, purchases, products, expenses, formatMoney, pushToast, entitlements, activeBusiness } = useApp();
-  const reportTabs = REPORT_TABS.filter((tab) => {
-    if (tab.id === 'pnl') return Boolean(entitlements?.analytics);
-    if (tab.id === 'purchases') return Boolean(entitlements?.purchases);
-    if (tab.id === 'expenses') return Boolean(entitlements?.expenses);
-    if (tab.id === 'inventory') return Boolean(entitlements?.inventory);
-    return Boolean(entitlements?.sales);
-  });
-  const [activeTab, setActiveTab] = useState(reportTabs[0]?.id || 'sales');
-  const tabKey = reportTabs.map((tab) => tab.id).join(',');
-  useEffect(() => {
-    if (!reportTabs.some((tab) => tab.id === activeTab) && reportTabs[0]) setActiveTab(reportTabs[0].id);
-  }, [activeTab, tabKey, reportTabs]);
+  const reportTabs = REPORT_TABS.map((tab) => ({
+    ...tab,
+    locked: !entitlements?.[tab.feature],
+  }));
+  const firstUnlocked = reportTabs.find((tab) => !tab.locked)?.id || 'sales';
+  const [activeTab, setActiveTab] = useState(firstUnlocked);
+  const currentTab = reportTabs.find((tab) => tab.id === activeTab) || reportTabs[0];
   const [dateRange, setDateRange] = useState('90D');
   const [customRange, setCustomRange] = useState({ from: '2026-10-01', to: '2026-12-07' });
 
@@ -159,19 +156,43 @@ export default function ReportsPage() {
               className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 active
                   ? 'bg-[#0F172A] text-white shadow-2xs'
-                  : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 hover:text-slate-900'
+                  : tab.locked
+                    ? 'bg-slate-50 text-slate-500 border border-dashed border-slate-300 hover:bg-slate-100'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
+              {tab.locked ? <Lock className="h-3.5 w-3.5" /> : <Icon className="h-3.5 w-3.5" />}
               {tab.label}
+              {tab.locked && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-800">
+                  Upgrade
+                </span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {activeTab === 'pnl' && !entitlements.analytics && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600">
-          Profit and loss analytics are included on Growth and Business. Sales, purchase, inventory, and expense lists on this page still use this workspace.
+      {currentTab?.locked && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <p className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-700">
+                <Lock className="h-3.5 w-3.5" />
+                Locked on your current plan
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold text-slate-950">{currentTab.label}</h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Available on {requiredPlanLabel(currentTab.feature)} or Business ($100/mo). Your existing records stay safe.
+              </p>
+            </div>
+            <Link
+              to="/billing"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
+            >
+              Upgrade plan <ArrowUpRight className="h-4 w-4" />
+            </Link>
+          </div>
         </div>
       )}
 

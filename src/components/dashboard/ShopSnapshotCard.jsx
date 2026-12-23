@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Banknote,
   CheckCircle2,
+  Lock,
   ShieldCheck,
   Sparkles,
   Truck,
@@ -40,9 +41,13 @@ export default function ShopSnapshotCard({
   ctaTo,
   ctaLabel = 'Open dashboard',
   compact = false,
+  lockedMetrics = {},
+  footerLabel,
 }) {
   const isLive = Boolean(metrics && formatMoney);
   const lowStockCount = isLive ? Number(metrics.stockAlerts || 0) : 0;
+  const payablesLocked = Boolean(isLive && lockedMetrics?.payables);
+  const cashLocked = Boolean(isLive && lockedMetrics?.cash);
 
   const cards = [
     {
@@ -74,24 +79,24 @@ export default function ShopSnapshotCard({
     {
       key: 'payables',
       label: 'Supplier Payables',
-      icon: Truck,
-      value: isLive ? formatMoney(metrics.supplierPayables || 0) : 'Open bills',
-      badge: isLive ? (metrics.supplierPayables > 0 ? 'Due to vendors' : 'All settled') : 'Vendor ledger',
-      note: isLive ? 'Outstanding purchase balances' : 'Tracks what you owe suppliers',
-      tone: isLive && metrics.supplierPayables > 0 ? 'sky' : 'emerald',
-      bars: [48, 38, 56, 44, 50, 36, 42],
-      to: isLive ? '/suppliers' : undefined,
+      icon: payablesLocked ? Lock : Truck,
+      value: payablesLocked ? 'Growth plan' : (isLive ? formatMoney(metrics.supplierPayables || 0) : 'Open bills'),
+      badge: payablesLocked ? 'Upgrade' : (isLive ? (metrics.supplierPayables > 0 ? 'Due to vendors' : 'All settled') : 'Vendor ledger'),
+      note: payablesLocked ? 'Unlock suppliers & purchases' : (isLive ? 'Outstanding purchase balances' : 'Tracks what you owe suppliers'),
+      tone: payablesLocked ? 'amber' : (isLive && metrics.supplierPayables > 0 ? 'sky' : 'emerald'),
+      bars: payablesLocked ? [20, 20, 20, 20, 20, 20, 20] : [48, 38, 56, 44, 50, 36, 42],
+      to: isLive ? (payablesLocked ? '/billing' : '/suppliers') : undefined,
     },
     {
       key: 'cash',
       label: 'Cash Balance',
-      icon: Wallet,
-      value: isLive ? formatMoney(metrics.cashBalance || 0) : 'Register cash',
-      badge: isLive ? 'On hand' : 'Real-time',
-      note: isLive ? 'Opening, paid sales & completed payments' : 'Reconciles cash in & cash out',
-      tone: 'emerald',
-      bars: [32, 46, 52, 60, 58, 72, 82],
-      to: isLive ? '/payments' : undefined,
+      icon: cashLocked ? Lock : Wallet,
+      value: cashLocked ? 'Growth plan' : (isLive ? formatMoney(metrics.cashBalance || 0) : 'Register cash'),
+      badge: cashLocked ? 'Upgrade' : (isLive ? 'On hand' : 'Real-time'),
+      note: cashLocked ? 'Unlock payments ledger' : (isLive ? 'Opening, paid sales & completed payments' : 'Reconciles cash in & cash out'),
+      tone: cashLocked ? 'amber' : 'emerald',
+      bars: cashLocked ? [20, 20, 20, 20, 20, 20, 20] : [32, 46, 52, 60, 58, 72, 82],
+      to: isLive ? (cashLocked ? '/billing' : '/payments') : undefined,
     },
   ];
 
@@ -220,7 +225,7 @@ export default function ShopSnapshotCard({
         </span>
         <span className="inline-flex items-center gap-1 font-medium text-emerald-300/90">
           <Sparkles className="h-3 w-3" />
-          All Business modules unlocked
+          {footerLabel || (isLive ? 'Private multi-tenant ledger' : 'Free plan unlocks all Business modules')}
         </span>
       </div>
     </div>

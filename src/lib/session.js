@@ -4,7 +4,10 @@ export function destinationFor(auth, { allowPendingDashboard = false } = {}) {
   if (!auth.organization) return '/plans';
   if (auth.accessMode === 'blocked') return '/suspended';
   if (!auth.organization.onboardingCompleted) return '/onboarding';
-  // All Business features are currently unlocked on every registered workspace,
-  // so signed-in users go straight to the dashboard while /checkout remains open.
+  // Unpaid paid-plan signups go to checkout before using the workspace.
+  // The dashboard remains directly reachable via allowPendingDashboard.
+  if (!allowPendingDashboard && (auth.accessMode === 'setup' || auth.subscription?.status === 'pending_payment')) {
+    return '/checkout';
+  }
   return '/dashboard';
 }

@@ -959,6 +959,16 @@ export function BillingPage() {
           </form>
         </section>
       )}
+      {!billing?.entitlements?.staff && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-dashed border-slate-300 bg-white p-5">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Locked · Business ($100/mo)</p>
+            <h2 className="mt-1 font-semibold text-slate-900">Staff roles & permissions</h2>
+            <p className="mt-1 text-sm text-slate-600">Invite admins, staff, and read-only viewers to this workspace on Business ($100/mo) or Free ($0).</p>
+          </div>
+          <Button variant="primary" onClick={() => change('business')}>Upgrade to Business</Button>
+        </section>
+      )}
     </div>
   );
 }

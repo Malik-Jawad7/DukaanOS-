@@ -1,11 +1,10 @@
 /**
  * Canonical subscription catalogue.
- * The API seeds `subscription_plans` from this file once. Existing database
- * prices, subscriptions, and payment history are preserved.
+ * The API seeds `subscription_plans` from this file on startup. Existing
+ * database prices, subscriptions, and payment history are preserved.
  *
- * Currently, all Business-tier features are unlocked on the Free plan and
- * across every registered workspace with no arbitrary application caps
- * (actual capacity is bounded by hosting and database infrastructure).
+ * Feature access is enforced on both frontend and backend from these flags.
+ * Arbitrary record/user/product caps remain null (bounded by infrastructure).
  */
 
 export const FEATURE_LABELS = {
@@ -50,6 +49,40 @@ export const ALL_FEATURES = {
   advancedInventory: true,
 };
 
+export const STARTER_FEATURES = {
+  sales: true,
+  purchases: false,
+  inventory: true,
+  customers: true,
+  suppliers: false,
+  expenses: false,
+  payments: false,
+  reports: true,
+  analytics: false,
+  export: false,
+  staff: false,
+  multiLocation: false,
+  pos: false,
+  warehouses: false,
+  transfers: false,
+  audit: false,
+  consolidated: false,
+  advancedInventory: false,
+};
+
+export const GROWTH_FEATURES = {
+  ...STARTER_FEATURES,
+  pos: true,
+  purchases: true,
+  suppliers: true,
+  expenses: true,
+  payments: true,
+  analytics: true,
+  export: true,
+  warehouses: true,
+  transfers: true,
+};
+
 // Null means no arbitrary app-level cap; bounded only by infrastructure capacity.
 export const UNLIMITED_LIMITS = {
   members: null,
@@ -66,17 +99,17 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Every registered workspace',
-    description: 'Full access to every DukaanOS Business feature at $0. Scale freely with your infrastructure capacity and private tenant data.',
+    description: 'All features unlocked at $0, including every Business module and private tenant data.',
     popular: true,
     highlights: [
+      'All Business features unlocked',
       'POS, barcode, sales, and invoices',
       'Products, inventory, and stock alerts',
       'Purchase orders and suppliers',
       'Customers, ledgers, expenses, and payments',
-      'Reports, analytics, and data export',
+      'Reports, advanced analytics, and export',
       'Multiple branches and warehouses',
       'Staff roles, permissions, and audit log',
-      'No arbitrary user, product, or record caps',
     ],
     features: { ...ALL_FEATURES },
     limits: { ...UNLIMITED_LIMITS },
@@ -88,17 +121,16 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Small retail shops',
-    description: 'Daily sales, stock, customers, and expenses. All Business features are currently unlocked on every workspace.',
+    description: 'Essential day-to-day tools: dashboard, products, inventory, sales, customers, and basic reports.',
     popular: false,
     highlights: [
-      'All Business features unlocked',
-      'Dashboard overview and sales',
-      'Products, inventory, and stock alerts',
-      'Customer and supplier management',
-      'Expenses, payments, and reports',
-      'No arbitrary user, product, or record caps',
+      'Dashboard overview',
+      'Products and inventory',
+      'Basic sales and invoices',
+      'Customer management',
+      'Basic reports',
     ],
-    features: { ...ALL_FEATURES },
+    features: { ...STARTER_FEATURES },
     limits: { ...UNLIMITED_LIMITS },
   },
   {
@@ -108,17 +140,18 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Growing retailers and wholesalers',
-    description: 'Purchasing, payments, warehouses, and analytics. All Business features are currently unlocked on every workspace.',
+    description: 'Everything in Starter plus POS, barcode, purchases, suppliers, payments, advanced reports, warehouses, and stock transfers.',
     popular: false,
     highlights: [
-      'All Business features unlocked',
+      'Everything in Starter',
       'Point of sale and barcode',
-      'Purchase orders and suppliers',
-      'Customer and supplier ledgers',
+      'Purchases and suppliers',
       'Payments received and sent',
-      'Multiple warehouses, transfers, and analytics',
+      'Expenses tracking',
+      'Advanced reports and data export',
+      'Multiple warehouses and stock transfers',
     ],
-    features: { ...ALL_FEATURES },
+    features: { ...GROWTH_FEATURES },
     limits: { ...UNLIMITED_LIMITS },
   },
   {
@@ -128,15 +161,16 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Large shops, wholesalers, and distributors',
-    description: 'Full suite including branches, staff roles, audit log, and consolidated business dashboard.',
+    description: 'All features unlocked, including multiple branches, staff roles, permissions, audit log, and advanced analytics.',
     popular: false,
     highlights: [
-      'All Business features included',
-      'Multiple branches and warehouses',
+      'Everything in Growth',
+      'Multiple branches',
       'Staff accounts and role permissions',
-      'Advanced financial reporting',
+      'Audit log',
+      'Advanced analytics and reporting',
       'Consolidated business dashboard',
-      'Audit log and advanced inventory controls',
+      'Advanced inventory controls',
     ],
     features: { ...ALL_FEATURES },
     limits: { ...UNLIMITED_LIMITS },
@@ -145,6 +179,20 @@ export const PLANS = [
 
 export function getPlan(planId) {
   return PLANS.find((plan) => plan.id === planId) || null;
+}
+
+/** Lowest paid tier that unlocks a given feature (for upgrade prompts). */
+export function requiredPlanForFeature(feature) {
+  if (!feature || STARTER_FEATURES[feature]) return 'starter';
+  if (GROWTH_FEATURES[feature]) return 'growth';
+  return 'business';
+}
+
+export function requiredPlanLabel(feature) {
+  const id = requiredPlanForFeature(feature);
+  if (id === 'starter') return 'Starter ($30/mo)';
+  if (id === 'growth') return 'Growth ($60/mo)';
+  return 'Business ($100/mo)';
 }
 
 export function formatPlanLimit(value) {

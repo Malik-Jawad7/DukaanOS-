@@ -36,23 +36,20 @@ import ShopSnapshotCard from '../components/dashboard/ShopSnapshotCard';
 export default function DashboardPage() {
   const navigate = useNavigate();
   const { activeBusiness, products, sales, purchases, expenses, payments, customers, suppliers, formatMoney, entitlements, subscription, accessMode, plansUnlocked } = useApp();
-  const tier = plansUnlocked ? 'business' : (subscription?.planId === 'business' ? 'business' : subscription?.planId === 'growth' ? 'growth' : subscription?.planId === 'trial' ? 'trial' : 'starter');
-  const overviewTitle = plansUnlocked
-    ? 'Business overview'
-    : {
-        trial: 'Trial overview',
-        starter: 'Shop overview',
-        growth: 'Operations',
-        business: 'Business overview',
-      }[tier];
-  const overviewSubtitle = plansUnlocked
-    ? `Sales, inventory, purchases, branches, staff, and audit for ${activeBusiness.name}`
-    : {
-        trial: `Basic sales and stock for ${activeBusiness.name}`,
-        starter: `Sales, products, customers, and expenses for ${activeBusiness.name}`,
-        growth: `Purchasing, payments, warehouses, and analytics for ${activeBusiness.name}`,
-        business: `Branches, staff, audit, and workspace performance for ${activeBusiness.name}`,
-      }[tier];
+  const isFree = subscription?.planId === 'trial';
+  const tier = plansUnlocked || isFree
+    ? 'business'
+    : (subscription?.planId === 'business' ? 'business' : subscription?.planId === 'growth' ? 'growth' : 'starter');
+  const overviewTitle = {
+    starter: 'Shop overview',
+    growth: 'Operations',
+    business: isFree ? 'Business overview (Free)' : 'Business overview',
+  }[tier];
+  const overviewSubtitle = {
+    starter: `Dashboard, products, inventory, sales, customers, and basic reports for ${activeBusiness.name}`,
+    growth: `POS, purchases, suppliers, payments, warehouses, and advanced reports for ${activeBusiness.name}`,
+    business: `All modules unlocked — branches, staff roles, audit log, and analytics for ${activeBusiness.name}`,
+  }[tier];
   const [dateRange, setDateRange] = useState('30D');
   const [customRange, setCustomRange] = useState(() => {
     const start = new Date();
@@ -321,6 +318,11 @@ export default function DashboardPage() {
         formatMoney={formatMoney}
         dateLabel={today}
         compact
+        lockedMetrics={{
+          payables: !entitlements?.suppliers,
+          cash: !entitlements?.payments,
+        }}
+        footerLabel={`${subscription?.planName || 'Plan'} workspace`}
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

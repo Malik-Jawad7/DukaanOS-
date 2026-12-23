@@ -1,5 +1,7 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { ArrowUpRight, Lock, Sparkles } from 'lucide-react';
+import { FEATURE_LABELS, requiredPlanLabel } from '../shared/plans.js';
 import { AppProvider, useApp } from './context/AppContext';
 import { destinationFor } from './lib/session';
 import AppShell from './components/layout/AppShell';
@@ -53,19 +55,42 @@ function RequireFeature({ feature, children }) {
   if (entitlements?.[feature]) return children;
   const included = Boolean(planFeatures?.[feature]);
   const pending = included && accessMode !== 'full' && accessMode !== 'readonly';
+  const featureName = FEATURE_LABELS[feature] || feature;
+  const neededPlan = requiredPlanLabel(feature);
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-8">
-      <h1 className="font-display text-2xl font-bold">
-        {pending ? `${subscription?.planName || 'This plan'} is not active yet` : `Not included in ${subscription?.planName || 'this plan'}`}
-      </h1>
-      <p className="mt-2 max-w-lg text-sm text-slate-600">
+    <div className="mx-auto max-w-2xl rounded-3xl border border-slate-200 bg-white p-8 shadow-sm sm:p-10">
+      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0B1324] text-emerald-400 shadow-xs">
+        <Lock className="h-5 w-5" />
+      </div>
+      <div className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+        <Sparkles className="h-3.5 w-3.5" />
+        {pending ? 'Payment required' : `Available on ${neededPlan}`}
+      </div>
+      <h1 className="mt-3 font-display text-2xl font-bold text-slate-950 sm:text-3xl">
         {pending
-          ? 'The plan is saved on this workspace. Registration does not confirm payment, so this module stays locked until the server accepts payment.'
-          : 'This module is turned off by the workspace plan. Upgrade from Subscription to use it. Your other records stay in place.'}
+          ? `${subscription?.planName || 'This plan'} is not active yet`
+          : `${featureName} is locked`}
+      </h1>
+      <p className="mt-2.5 max-w-xl text-sm leading-6 text-slate-600">
+        {pending
+          ? 'Your selected plan is saved on this workspace. Modules stay locked until payment is confirmed by the server.'
+          : `Your current ${subscription?.planName || 'plan'} does not include ${featureName.toLowerCase()}. Upgrade to ${neededPlan} or Business ($100/mo) to unlock it. All existing records stay safe.`}
       </p>
-      <a href={pending ? '/checkout' : '/billing'} className="mt-4 inline-flex text-sm font-semibold text-emerald-700">
-        {pending ? 'Review payment' : 'View plans'}
-      </a>
+      <div className="mt-6 flex flex-wrap items-center gap-3">
+        <Link
+          to={pending ? '/checkout' : '/billing'}
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700"
+        >
+          {pending ? 'Complete payment' : 'Upgrade plan'}
+          <ArrowUpRight className="h-4 w-4" />
+        </Link>
+        <Link
+          to="/pricing"
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:bg-slate-50"
+        >
+          Compare plans
+        </Link>
+      </div>
     </div>
   );
 }

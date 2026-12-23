@@ -18,7 +18,7 @@ const MODULES = [
 
 const STEPS = [
   { n: '01', title: 'Create your account', body: 'Register with your name, business email, and shop details. Verify the email before signing in.' },
-  { n: '02', title: 'Start on Free — all features open', body: 'Every registered workspace currently gets full access to all Business features with no arbitrary user or product caps.' },
+  { n: '02', title: 'Choose your plan', body: 'Start on Free ($0) with every Business feature unlocked, or pick Starter ($30), Growth ($60), or Business ($100).' },
   { n: '03', title: 'Set up the workspace', body: 'Add the address, currency, and financial year. That creates your private business workspace.' },
   { n: '04', title: 'Run the shop', body: 'Record sales, stock, and purchases. Another customer cannot see this data.' },
 ];
@@ -94,7 +94,7 @@ export default function LandingPage() {
       <section className="border-y border-slate-200 bg-white">
         <div className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
           <h2 className="font-display text-3xl font-bold text-slate-950">One system for the counter and the back office</h2>
-          <p className="mt-3 max-w-2xl text-slate-600">DukaanOS is the same product behind the marketing site and the signed-in dashboard. Every workspace currently includes all Business features with separate, private tenant data.</p>
+          <p className="mt-3 max-w-2xl text-slate-600">DukaanOS is the same product behind the marketing site and the signed-in dashboard. Feature access follows your selected plan, and Free ($0) includes every Business feature.</p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {MODULES.map((item) => (
               <article key={item.title} className="rounded-2xl border border-slate-200 p-5">
@@ -136,7 +136,13 @@ export default function LandingPage() {
                 <p className="text-sm text-slate-300">{plan.audience}</p>
                 <h3 className="mt-2 font-display text-xl font-bold">{plan.name}</h3>
                 <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
-                <p className="mt-2 text-xs text-emerald-200/90">All Business features included</p>
+                <p className="mt-2 text-xs text-emerald-200/90">
+                  {plan.id === 'trial' || plan.id === 'business'
+                    ? 'All Business features unlocked'
+                    : plan.id === 'growth'
+                      ? 'Starter + POS, suppliers, payments & warehouses'
+                      : 'Core dashboard, inventory, sales & basic reports'}
+                </p>
                 <Link to={`/signup?plan=${plan.id}`} className="mt-4 inline-flex text-sm font-semibold text-emerald-300">Choose {plan.name}</Link>
               </article>
             ))}
