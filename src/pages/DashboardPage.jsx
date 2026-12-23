@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ResponsiveContainer,
@@ -15,7 +15,6 @@ import {
   CircleDollarSign,
   Landmark,
   Wallet,
-  Banknote,
   Plus,
   PackagePlus,
   Receipt,
@@ -24,6 +23,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useApp, calcSaleTotals, localToday } from '../context/AppContext';
+import { api } from '../lib/api';
 import { buildActivitySeries } from '../lib/series';
 import PageHeader from '../components/ui/PageHeader';
 import StatCard from '../components/ui/StatCard';
@@ -31,23 +31,28 @@ import { Card, CardHeader } from '../components/ui/Card';
 import DateRangeFilter from '../components/ui/DateRangeFilter';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
+import ShopSnapshotCard from '../components/dashboard/ShopSnapshotCard';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { activeBusiness, products, sales, purchases, expenses, payments, customers, suppliers, formatMoney, entitlements, subscription, accessMode } = useApp();
-  const tier = subscription?.planId === 'business' ? 'business' : subscription?.planId === 'growth' ? 'growth' : subscription?.planId === 'trial' ? 'trial' : 'starter';
-  const overviewTitle = {
-    trial: 'Trial overview',
-    starter: 'Shop overview',
-    growth: 'Operations',
-    business: 'Business overview',
-  }[tier];
-  const overviewSubtitle = {
-    trial: `Basic sales and stock for ${activeBusiness.name}`,
-    starter: `Sales, products, customers, and expenses for ${activeBusiness.name}`,
-    growth: `Purchasing, payments, warehouses, and analytics for ${activeBusiness.name}`,
-    business: `Branches, staff, audit, and workspace performance for ${activeBusiness.name}`,
-  }[tier];
+  const { activeBusiness, products, sales, purchases, expenses, payments, customers, suppliers, formatMoney, entitlements, subscription, accessMode, plansUnlocked } = useApp();
+  const tier = plansUnlocked ? 'business' : (subscription?.planId === 'business' ? 'business' : subscription?.planId === 'growth' ? 'growth' : subscription?.planId === 'trial' ? 'trial' : 'starter');
+  const overviewTitle = plansUnlocked
+    ? 'Business overview'
+    : {
+        trial: 'Trial overview',
+        starter: 'Shop overview',
+        growth: 'Operations',
+        business: 'Business overview',
+      }[tier];
+  const overviewSubtitle = plansUnlocked
+    ? `Sales, inventory, purchases, branches, staff, and audit for ${activeBusiness.name}`
+    : {
+        trial: `Basic sales and stock for ${activeBusiness.name}`,
+        starter: `Sales, products, customers, and expenses for ${activeBusiness.name}`,
+        growth: `Purchasing, payments, warehouses, and analytics for ${activeBusiness.name}`,
+        business: `Branches, staff, audit, and workspace performance for ${activeBusiness.name}`,
+      }[tier];
   const [dateRange, setDateRange] = useState('30D');
   const [customRange, setCustomRange] = useState(() => {
     const start = new Date();
@@ -63,6 +68,26 @@ export default function DashboardPage() {
   const chartData = activity.points;
 
   const today = localToday();
+  const [serverSummary, setServerSummary] = useState(null);
+
+  useEffect(() => {
+    if (!activeBusiness?.id) {
+      setServerSummary(null);
+      return;
+    }
+    let active = true;
+    api(`/api/dashboard/summary?date=${encodeURIComponent(today)}`)
+      .then((data) => {
+        if (active) setServerSummary(data);
+      })
+      .catch(() => {
+        if (active) setServerSummary(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeBusiness?.id, today, sales.length, purchases.length, payments.length, products.length, customers.length, suppliers.length]);
+
   const todayBook = useMemo(() => {
     const settled = (total, status) => {
       if (status === 'Paid') return Number(total) || 0;
@@ -98,6 +123,29 @@ export default function DashboardPage() {
       cash: Number(activeBusiness.cashBalance || 0) + inflow - outflow + saleCash - purchaseCash,
     };
   }, [sales, purchases, payments, products, customers, suppliers, activeBusiness, today]);
+
+  const snapshotMetrics = useMemo(() => {
+    if (serverSummary) {
+      return {
+        salesToday: serverSummary.salesToday,
+        salesTodayCount: serverSummary.salesTodayCount,
+        stockAlerts: serverSummary.stockAlerts,
+        productCount: serverSummary.productCount,
+        supplierPayables: serverSummary.supplierPayables,
+        cashBalance: serverSummary.cashBalance,
+        customerReceivables: serverSummary.customerReceivables,
+      };
+    }
+    return {
+      salesToday: todayBook.salesTotal,
+      salesTodayCount: todayBook.salesCount,
+      stockAlerts: todayBook.lowStock,
+      productCount: todayBook.productCount,
+      supplierPayables: todayBook.payables,
+      cashBalance: todayBook.cash,
+      customerReceivables: todayBook.receivables,
+    };
+  }, [serverSummary, todayBook]);
 
   const metrics = useMemo(() => {
     const { sales: totalSales, purchases: totalPurchases, expenses: totalExpenses, cogs } = activity.totals;
@@ -180,17 +228,17 @@ export default function DashboardPage() {
           Sample workspace. These records belong only to this demonstration account. A new business starts empty.
         </p>
       )}
-      {subscription?.status === 'pending_payment' && (
+      {subscription?.status === 'pending_payment' && !plansUnlocked && (
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
           {subscription.planName} is saved for this workspace. Registration does not confirm payment, so its modules stay locked.
         </p>
       )}
-      {subscription?.status === 'trialing' && (
+      {subscription?.status === 'trialing' && !plansUnlocked && (
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
           Free trial{subscription.daysLeft != null ? `, ${subscription.daysLeft} days left` : ''}. Only the trial modules are open.
         </p>
       )}
-      {accessMode === 'readonly' && (
+      {accessMode === 'readonly' && !plansUnlocked && (
         <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
           This subscription is {subscription?.status || 'inactive'}. Saved records stay visible. New entries stay off until it is renewed.
         </p>
@@ -267,16 +315,15 @@ export default function DashboardPage() {
         </button>}
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard
-          label="Sales today"
-          value={formatMoney(todayBook.salesTotal)}
-          trend={todayBook.salesCount ? `${todayBook.salesCount} invoices` : 'No sales recorded today'}
-          trendLabel={today}
-          icon={Banknote}
-          positive
-          accent="emerald"
-        />
+      <ShopSnapshotCard
+        workspaceName={activeBusiness.name}
+        metrics={snapshotMetrics}
+        formatMoney={formatMoney}
+        dateLabel={today}
+        compact
+      />
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
           label="Purchases today"
           value={formatMoney(todayBook.purchasesTotal)}
@@ -286,37 +333,12 @@ export default function DashboardPage() {
           positive
         />
         <StatCard
-          label="Products"
-          value={String(todayBook.productCount)}
-          trend={todayBook.lowStock ? `${todayBook.lowStock} low stock` : 'No low-stock products'}
-          trendLabel="This workspace"
-          icon={AlertTriangle}
-          positive={todayBook.lowStock === 0}
-          accent={todayBook.lowStock ? 'amber' : 'neutral'}
-        />
-        <StatCard
-          label="Cash balance"
-          value={formatMoney(todayBook.cash)}
-          trend="Opening cash, paid sales, and completed payments"
-          trendLabel="This workspace"
-          icon={Wallet}
-          positive
-        />
-        <StatCard
           label="Customer receivables"
-          value={formatMoney(todayBook.receivables)}
-          trend={todayBook.receivables ? 'Still owed by customers' : 'Nothing outstanding'}
+          value={formatMoney(snapshotMetrics.customerReceivables)}
+          trend={snapshotMetrics.customerReceivables ? 'Still owed by customers' : 'Nothing outstanding'}
           trendLabel="This workspace"
           icon={Receipt}
-          positive={todayBook.receivables === 0}
-        />
-        <StatCard
-          label="Supplier payables"
-          value={formatMoney(todayBook.payables)}
-          trend={todayBook.payables ? 'Still owed to suppliers' : 'Nothing outstanding'}
-          trendLabel="This workspace"
-          icon={Landmark}
-          positive={todayBook.payables === 0}
+          positive={snapshotMetrics.customerReceivables === 0}
         />
       </div>
 

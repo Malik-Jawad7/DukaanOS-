@@ -39,6 +39,9 @@ export default function AdminPage() {
     accountNumber: '',
     supportedCurrency: 'PKR',
     usdPkrRate: '',
+    walletProvider: '',
+    walletAccountName: '',
+    walletNumber: '',
   });
   const [settingsStatus, setSettingsStatus] = useState({ configured: false, pkrConfigured: false });
   const [settingsMessage, setSettingsMessage] = useState('');
@@ -83,6 +86,9 @@ export default function AdminPage() {
       accountNumber: cfg.accountNumber || '',
       supportedCurrency: cfg.supportedCurrency || 'PKR',
       usdPkrRate: cfg.usdPkrRate != null ? String(cfg.usdPkrRate) : '',
+      walletProvider: cfg.walletProvider || '',
+      walletAccountName: cfg.walletAccountName || '',
+      walletNumber: cfg.walletNumber || '',
     });
   };
 
@@ -103,6 +109,9 @@ export default function AdminPage() {
           accountNumber: settingsForm.accountNumber,
           supportedCurrency: settingsForm.supportedCurrency,
           usdPkrRate: settingsForm.usdPkrRate === '' ? null : Number(settingsForm.usdPkrRate),
+          walletProvider: settingsForm.walletProvider,
+          walletAccountName: settingsForm.walletAccountName,
+          walletNumber: settingsForm.walletNumber,
         },
       });
       setSettingsMessage('Recipient payment details and exchange rate saved.');
@@ -239,7 +248,16 @@ export default function AdminPage() {
             <Field label="USD to PKR exchange rate" hint="Leave blank if PKR payments are not enabled yet.">
               <input className={inputClass} type="number" step="0.01" min="1" value={settingsForm.usdPkrRate} onChange={(e) => setSettingsForm((c) => ({ ...c, usdPkrRate: e.target.value }))} />
             </Field>
-            <div className="flex items-end">
+            <Field label="Mobile wallet provider (optional)" hint="e.g. Easypaisa, JazzCash">
+              <input className={inputClass} value={settingsForm.walletProvider} onChange={(e) => setSettingsForm((c) => ({ ...c, walletProvider: e.target.value }))} />
+            </Field>
+            <Field label="Mobile wallet account name (optional)">
+              <input className={inputClass} value={settingsForm.walletAccountName} onChange={(e) => setSettingsForm((c) => ({ ...c, walletAccountName: e.target.value }))} />
+            </Field>
+            <Field label="Mobile wallet number (optional)">
+              <input className={inputClass} value={settingsForm.walletNumber} onChange={(e) => setSettingsForm((c) => ({ ...c, walletNumber: e.target.value }))} />
+            </Field>
+            <div className="flex items-end sm:col-span-2 lg:col-span-3">
               <Button type="submit">Save payment settings</Button>
             </div>
           </form>
@@ -280,7 +298,7 @@ export default function AdminPage() {
                     <td className="py-3 pr-3">
                       <p className="font-medium">{item.organizationName}</p>
                       <p className="text-xs text-slate-500">{item.userEmail}</p>
-                      <p className="mt-1 text-xs">Plan: <span className="font-semibold">{item.planId}</span> · {item.status}</p>
+                      <p className="mt-1 text-xs">Plan: <span className="font-semibold">{item.planId}</span> · {item.paymentMethod || 'bank_transfer'} · {item.status}</p>
                     </td>
                     <td className="py-3 pr-3">
                       <p>Reported: <span className="font-semibold">{item.reportedAmount} {item.reportedCurrency}</span></p>

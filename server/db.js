@@ -33,6 +33,9 @@ async function openSqlite(dbPath) {
   mkdirSync(path.dirname(dbPath), { recursive: true });
   const raw = new DatabaseSync(dbPath);
   raw.exec('PRAGMA foreign_keys = ON');
+  raw.exec('PRAGMA journal_mode = WAL');
+  raw.exec('PRAGMA synchronous = NORMAL');
+  raw.exec('PRAGMA busy_timeout = 5000');
   raw.exec(schemaSql);
   ensureColumn(raw, 'purchases', 'stock_received', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(raw, 'manual_payment_requests', 'expected_amount', 'REAL');
@@ -50,6 +53,10 @@ async function openSqlite(dbPath) {
   ensureColumn(raw, 'manual_payment_requests', 'admin_flags_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(raw, 'manual_payment_requests', 'admin_notes', 'TEXT');
   ensureColumn(raw, 'manual_payment_requests', 'verification_checks_json', 'TEXT');
+  ensureColumn(raw, 'manual_payment_requests', 'payment_method', "TEXT NOT NULL DEFAULT 'bank_transfer'");
+  ensureColumn(raw, 'platform_payment_config', 'wallet_provider', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, 'platform_payment_config', 'wallet_account_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(raw, 'platform_payment_config', 'wallet_number', "TEXT NOT NULL DEFAULT ''");
   const db = new SqliteDatabase(raw);
   await seedPlans(db);
   return db;

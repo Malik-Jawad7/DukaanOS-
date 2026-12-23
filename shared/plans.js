@@ -1,8 +1,11 @@
 /**
  * Canonical subscription catalogue.
- * The API seeds `subscription_plans` from this file once. After that, the
- * database row is what billing and feature checks use, so an admin price
- * change does not require a code edit in every screen.
+ * The API seeds `subscription_plans` from this file once. Existing database
+ * prices, subscriptions, and payment history are preserved.
+ *
+ * Currently, all Business-tier features are unlocked on the Free plan and
+ * across every registered workspace with no arbitrary application caps
+ * (actual capacity is bounded by hosting and database infrastructure).
  */
 
 export const FEATURE_LABELS = {
@@ -26,45 +29,57 @@ export const FEATURE_LABELS = {
   advancedInventory: 'Advanced inventory controls',
 };
 
+export const ALL_FEATURES = {
+  sales: true,
+  purchases: true,
+  inventory: true,
+  customers: true,
+  suppliers: true,
+  expenses: true,
+  payments: true,
+  reports: true,
+  analytics: true,
+  export: true,
+  staff: true,
+  multiLocation: true,
+  pos: true,
+  warehouses: true,
+  transfers: true,
+  audit: true,
+  consolidated: true,
+  advancedInventory: true,
+};
+
+// Null means no arbitrary app-level cap; bounded only by infrastructure capacity.
+export const UNLIMITED_LIMITS = {
+  members: null,
+  locations: null,
+  warehouses: null,
+  products: null,
+};
+
 export const PLANS = [
   {
     id: 'trial',
-    name: 'Free Trial',
+    name: 'Free',
     priceUsd: 0,
     interval: 'month',
-    trialDays: 7,
-    audience: 'Eligible new workspaces',
-    description: 'One seven-day trial for each eligible customer. Paid features stop when the trial ends. Business records stay in the workspace.',
-    popular: false,
+    trialDays: 0,
+    audience: 'Every registered workspace',
+    description: 'Full access to every DukaanOS Business feature at $0. Scale freely with your infrastructure capacity and private tenant data.',
+    popular: true,
     highlights: [
-      'Business dashboard',
-      'Basic sales',
-      'Basic inventory',
-      'Customer management',
-      'Purchase records',
-      'Basic reports',
+      'POS, barcode, sales, and invoices',
+      'Products, inventory, and stock alerts',
+      'Purchase orders and suppliers',
+      'Customers, ledgers, expenses, and payments',
+      'Reports, analytics, and data export',
+      'Multiple branches and warehouses',
+      'Staff roles, permissions, and audit log',
+      'No arbitrary user, product, or record caps',
     ],
-    features: {
-      sales: true,
-      purchases: true,
-      inventory: true,
-      customers: true,
-      suppliers: false,
-      expenses: false,
-      payments: false,
-      reports: true,
-      analytics: false,
-      export: false,
-      staff: false,
-      multiLocation: false,
-      pos: false,
-      warehouses: false,
-      transfers: false,
-      audit: false,
-      consolidated: false,
-      advancedInventory: false,
-    },
-    limits: { members: 1, locations: 1, warehouses: 1, products: 200 },
+    features: { ...ALL_FEATURES },
+    limits: { ...UNLIMITED_LIMITS },
   },
   {
     id: 'starter',
@@ -73,38 +88,18 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Small retail shops',
-    description: 'Daily sales, stock, customers, and expenses for a single location.',
+    description: 'Daily sales, stock, customers, and expenses. All Business features are currently unlocked on every workspace.',
     popular: false,
     highlights: [
-      'Dashboard overview',
-      'Products and inventory',
-      'Basic sales and invoices',
-      'Customer management',
-      'Basic expenses',
-      'Basic reports',
-      'Single business location',
+      'All Business features unlocked',
+      'Dashboard overview and sales',
+      'Products, inventory, and stock alerts',
+      'Customer and supplier management',
+      'Expenses, payments, and reports',
+      'No arbitrary user, product, or record caps',
     ],
-    features: {
-      sales: true,
-      purchases: false,
-      inventory: true,
-      customers: true,
-      suppliers: false,
-      expenses: true,
-      payments: false,
-      reports: true,
-      analytics: false,
-      export: false,
-      staff: false,
-      multiLocation: false,
-      pos: false,
-      warehouses: false,
-      transfers: false,
-      audit: false,
-      consolidated: false,
-      advancedInventory: false,
-    },
-    limits: { members: 3, locations: 1, warehouses: 1, products: 2000 },
+    features: { ...ALL_FEATURES },
+    limits: { ...UNLIMITED_LIMITS },
   },
   {
     id: 'growth',
@@ -113,38 +108,18 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Growing retailers and wholesalers',
-    description: 'Everything in Starter, plus purchasing, payments, warehouses, and analytics. One branch.',
-    popular: true,
+    description: 'Purchasing, payments, warehouses, and analytics. All Business features are currently unlocked on every workspace.',
+    popular: false,
     highlights: [
-      'Everything in Starter',
+      'All Business features unlocked',
       'Point of sale and barcode',
       'Purchase orders and suppliers',
       'Customer and supplier ledgers',
       'Payments received and sent',
-      'Advanced reports and analytics',
-      'Multiple warehouses, transfers, and stock alerts',
+      'Multiple warehouses, transfers, and analytics',
     ],
-    features: {
-      sales: true,
-      purchases: true,
-      inventory: true,
-      customers: true,
-      suppliers: true,
-      expenses: true,
-      payments: true,
-      reports: true,
-      analytics: true,
-      export: true,
-      staff: false,
-      multiLocation: false,
-      pos: true,
-      warehouses: true,
-      transfers: true,
-      audit: false,
-      consolidated: false,
-      advancedInventory: false,
-    },
-    limits: { members: 10, locations: 1, warehouses: 5, products: 20000 },
+    features: { ...ALL_FEATURES },
+    limits: { ...UNLIMITED_LIMITS },
   },
   {
     id: 'business',
@@ -153,41 +128,26 @@ export const PLANS = [
     interval: 'month',
     trialDays: 0,
     audience: 'Large shops, wholesalers, and distributors',
-    description: 'Everything in Growth, plus branches, staff roles, audit, and a consolidated dashboard.',
+    description: 'Full suite including branches, staff roles, audit log, and consolidated business dashboard.',
     popular: false,
     highlights: [
-      'Everything in Growth',
-      'Multiple branches',
+      'All Business features included',
+      'Multiple branches and warehouses',
       'Staff accounts and role permissions',
       'Advanced financial reporting',
       'Consolidated business dashboard',
-      'Audit log',
-      'Advanced inventory controls',
+      'Audit log and advanced inventory controls',
     ],
-    features: {
-      sales: true,
-      purchases: true,
-      inventory: true,
-      customers: true,
-      suppliers: true,
-      expenses: true,
-      payments: true,
-      reports: true,
-      analytics: true,
-      export: true,
-      staff: true,
-      multiLocation: true,
-      pos: true,
-      warehouses: true,
-      transfers: true,
-      audit: true,
-      consolidated: true,
-      advancedInventory: true,
-    },
-    limits: { members: 50, locations: 25, warehouses: 25, products: 100000 },
+    features: { ...ALL_FEATURES },
+    limits: { ...UNLIMITED_LIMITS },
   },
 ];
 
 export function getPlan(planId) {
   return PLANS.find((plan) => plan.id === planId) || null;
+}
+
+export function formatPlanLimit(value) {
+  if (value == null) return 'No app cap*';
+  return String(value);
 }

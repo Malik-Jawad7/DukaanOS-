@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PAYMENT_METHODS, SALE_PAYMENT_METHODS } from '../shared/paymentMethods.js';
+import { ALL_FEATURES, UNLIMITED_LIMITS } from '../shared/plans.js';
 import { withTransaction } from './db.js';
 import { sendMail } from './mail.js';
 import {
@@ -24,6 +25,28 @@ import {
   str,
   verifyPassword,
 } from './security.js';
+
+function plansEnforced() {
+  return process.env.DUKAANOS_ENFORCE_PLANS === 'true';
+}
+
+export function parsePagination(query, { defaultLimit = 200, maxLimit = 500 } = {}) {
+  const rawLimit = Number(query?.get?.('limit') ?? query?.limit);
+  const rawOffset = Number(query?.get?.('offset') ?? query?.offset);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(Math.floor(rawLimit), maxLimit)
+    : defaultLimit;
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0
+    ? Math.floor(rawOffset)
+    : 0;
+  return { limit, offset };
+}
+
+function isWithinLimit(count, cap) {
+  if (!plansEnforced()) return true;
+  if (cap == null || cap === '' || !Number.isFinite(Number(cap))) return true;
+  return count < Number(cap);
+}
 
 function hoursFromNow(hours) {
   return new Date(Date.now() + hours * 3600000).toISOString();
@@ -210,19 +233,12 @@ function accessModeOf(org, sub) {
 
 async function listBusinesses(db, userId) {
   const rows = await db.prepare(
-    `SELECT o.* FROM organizations o
+    `SELECT o.*, m.role AS member_role FROM organizations o
      JOIN organization_members m ON m.organization_id = o.id
      WHERE m.user_id = ?
      ORDER BY o.created_at`
   ).all(userId);
-  const businesses = [];
-  for (const org of rows) {
-    const membership = await db.prepare(
-      'SELECT role FROM organization_members WHERE organization_id = ? AND user_id = ?'
-    ).get(org.id, userId);
-    businesses.push({ ...toBusiness(org), role: membership?.role || 'staff' });
-  }
-  return businesses;
+  return rows.map((org) => ({ ...toBusiness(org), role: org.member_role || 'staff' }));
 }
 
 export async function sessionView(db, user, session) {
@@ -238,11 +254,17 @@ export async function sessionView(db, user, session) {
   let subscription = org ? await db.prepare('SELECT * FROM subscriptions WHERE organization_id = ?').get(org.id) : null;
   subscription = await refreshSubscription(db, subscription);
   const plan = subscription ? await readPlan(db, subscription.plan_id) : null;
-  const accessMode = accessModeOf(org, subscription);
-  const planFeatures = plan?.features || {};
-  // Unpaid and missing subscriptions keep the selected catalogue for the UI,
-  // but they do not grant those modules. Payment confirmation is a later step.
-  const entitlements = accessMode === 'full' || accessMode === 'readonly' ? planFeatures : {};
+  const rawAccessMode = accessModeOf(org, subscription);
+  const enforce = plansEnforced();
+  const unlocked = !enforce && org && rawAccessMode !== 'blocked';
+  const accessMode = unlocked ? 'full' : rawAccessMode;
+  const planFeatures = unlocked ? { ...ALL_FEATURES } : (plan?.features || {});
+  const entitlements = unlocked
+    ? { ...ALL_FEATURES }
+    : (rawAccessMode === 'full' || rawAccessMode === 'readonly' ? planFeatures : {});
+  const limits = unlocked
+    ? { ...UNLIMITED_LIMITS }
+    : (rawAccessMode === 'full' || rawAccessMode === 'readonly' ? (plan?.limits || {}) : {});
   const view = {
     user: await toUser(db, user),
     organization: org ? { ...toBusiness(org), role: membership?.role } : null,
@@ -251,8 +273,9 @@ export async function sessionView(db, user, session) {
     subscription: subscription ? toSubscription(subscription, plan) : null,
     planFeatures,
     entitlements,
-    limits: accessMode === 'full' || accessMode === 'readonly' ? (plan?.limits || {}) : {},
+    limits,
     accessMode,
+    plansUnlocked: !enforce,
     payments: describePayments(),
   };
   return {
@@ -284,6 +307,7 @@ function assertFeature(ctx, feature) {
   if (ctx.raw.membership.role === 'viewer') {
     throw new HttpError(403, 'Your role can view records but cannot change them.', 'READ_ONLY');
   }
+  if (!plansEnforced()) return;
   if (ctx.accessMode !== 'full') {
     throw new HttpError(403, 'An active subscription is required for this action.', 'SUBSCRIPTION_INACTIVE');
   }
@@ -296,6 +320,7 @@ function assertReadable(ctx, feature) {
   if (ctx.raw.org.status === 'suspended' || ctx.accessMode === 'blocked') {
     throw new HttpError(403, 'This workspace is suspended.', 'SUSPENDED');
   }
+  if (!plansEnforced()) return;
   if (ctx.accessMode !== 'full' && ctx.accessMode !== 'readonly') {
     throw new HttpError(403, 'An active subscription is required for this action.', 'SUBSCRIPTION_INACTIVE');
   }
@@ -398,13 +423,24 @@ async function provisionWorkspace(db, user) {
 }
 
 async function attachSignupPlan(db, user, org, planId) {
-  const selected = str(planId, 40);
+  const selected = str(planId, 40) || (!plansEnforced() ? 'trial' : '');
   if (!selected) return;
   const plan = await readPlan(db, selected);
   if (!plan?.active) throw new HttpError(400, 'That plan is not available.', 'PLAN_NOT_FOUND');
   if (await db.prepare('SELECT id FROM subscriptions WHERE organization_id = ?').get(org.id)) return;
   const ts = nowIso();
   if (plan.id === 'trial') {
+    if (!plansEnforced()) {
+      const subId = randomUUID();
+      await db.prepare(
+        `INSERT INTO subscriptions (
+          id, organization_id, plan_id, status, billing_start,
+          payment_status, renewal_status, provider, created_at, updated_at
+        ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
+      ).run(subId, org.id, ts, ts, ts);
+      await recordEvent(db, org.id, subId, 'free_plan_activated', { unlocked: true });
+      return;
+    }
     if (await db.prepare('SELECT email FROM trial_claims WHERE email = ?').get(user.email)) {
       throw new HttpError(409, 'This email has already used the one-time free trial.', 'TRIAL_ALREADY_USED');
     }
@@ -717,6 +753,26 @@ export async function selectPlan(db, user, session, planId) {
     sub = await refreshSubscription(db, sub);
 
     if (plan.id === 'trial') {
+      if (!plansEnforced()) {
+        const ts = nowIso();
+        if (!sub) {
+          const subId = randomUUID();
+          await db.prepare(
+            `INSERT INTO subscriptions (
+              id, organization_id, plan_id, status, billing_start,
+              payment_status, renewal_status, provider, created_at, updated_at
+            ) VALUES (?, ?, 'trial', 'active', ?, 'none', 'none', 'none', ?, ?)`
+          ).run(subId, org.id, ts, ts, ts);
+          sub = { id: subId };
+        } else if (['pending_payment', 'expired', 'cancelled', 'trialing'].includes(sub.status)) {
+          await db.prepare(
+            `UPDATE subscriptions SET plan_id = 'trial', status = 'active', billing_start = COALESCE(billing_start, ?),
+              payment_status = 'none', updated_at = ? WHERE id = ?`
+          ).run(ts, ts, sub.id);
+        }
+        await recordEvent(db, org.id, sub.id, 'free_plan_activated', { unlocked: true });
+        return { next: org.onboarding_completed ? 'dashboard' : 'onboarding', organizationId: org.id };
+      }
       if (sub && !['pending_payment'].includes(sub.status)) {
         throw new HttpError(409, 'This workspace already has a subscription. Renew or change it from billing.', 'TRIAL_UNAVAILABLE');
       }
@@ -762,6 +818,11 @@ export async function selectPlan(db, user, session, planId) {
       sub = { id: subId, status: 'pending_payment', billing_start: null };
     } else if (sub.status === 'pending_payment' && !sub.billing_start) {
       await db.prepare('UPDATE subscriptions SET plan_id = ?, updated_at = ? WHERE id = ?').run(plan.id, ts, sub.id);
+    } else if (!plansEnforced() && sub.plan_id === 'trial' && plan.id !== 'trial') {
+      await db.prepare(
+        `UPDATE subscriptions SET plan_id = ?, status = 'pending_payment', payment_status = 'unpaid',
+          renewal_status = 'pending', updated_at = ? WHERE id = ?`
+      ).run(plan.id, ts, sub.id);
     } else if (['expired', 'cancelled', 'past_due'].includes(sub.status)) {
       // Keep the expired/cancelled status until payment is verified so data stays readable.
     } else {
@@ -1067,53 +1128,74 @@ function mapPayment(row) {
   };
 }
 
-async function listProducts(db, orgId) {
+async function listProducts(db, orgId, { limit = 500, offset = 0 } = {}) {
   return (await db.prepare(
     `SELECT p.*, i.stock, i.min_stock, i.sold_units
      FROM products p JOIN inventory i ON i.product_id = p.id
-     WHERE p.organization_id = ? ORDER BY p.created_at DESC`
-  ).all(orgId)).map(mapProduct);
+     WHERE p.organization_id = ? ORDER BY p.created_at DESC LIMIT ? OFFSET ?`
+  ).all(orgId, limit, offset)).map(mapProduct);
 }
 
-async function listCustomers(db, orgId) {
-  return (await db.prepare('SELECT * FROM customers WHERE organization_id = ? ORDER BY created_at DESC').all(orgId)).map(mapCustomer);
+async function listCustomers(db, orgId, { limit = 500, offset = 0 } = {}) {
+  return (await db.prepare(
+    'SELECT * FROM customers WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).all(orgId, limit, offset)).map(mapCustomer);
 }
 
-async function listSuppliers(db, orgId) {
-  return (await db.prepare('SELECT * FROM suppliers WHERE organization_id = ? ORDER BY created_at DESC').all(orgId)).map(mapSupplier);
+async function listSuppliers(db, orgId, { limit = 500, offset = 0 } = {}) {
+  return (await db.prepare(
+    'SELECT * FROM suppliers WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).all(orgId, limit, offset)).map(mapSupplier);
 }
 
-async function listSales(db, orgId) {
-  return (await db.prepare('SELECT * FROM sales WHERE organization_id = ? ORDER BY created_at DESC').all(orgId)).map(mapSale);
+async function listSales(db, orgId, { limit = 500, offset = 0 } = {}) {
+  return (await db.prepare(
+    'SELECT * FROM sales WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).all(orgId, limit, offset)).map(mapSale);
 }
 
-async function listPurchases(db, orgId) {
-  return (await db.prepare('SELECT * FROM purchases WHERE organization_id = ? ORDER BY created_at DESC').all(orgId)).map(mapPurchase);
+async function listPurchases(db, orgId, { limit = 500, offset = 0 } = {}) {
+  return (await db.prepare(
+    'SELECT * FROM purchases WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).all(orgId, limit, offset)).map(mapPurchase);
 }
 
-async function listMovements(db, orgId) {
+async function listMovements(db, orgId, { limit = 100, offset = 0 } = {}) {
   return await db.prepare(
     `SELECT a.id, a.product_id AS productId, p.name AS productName, a.delta, a.reason, a.created_at AS createdAt
      FROM inventory_adjustments a
      JOIN products p ON p.id = a.product_id AND p.organization_id = a.organization_id
      WHERE a.organization_id = ?
      ORDER BY a.created_at DESC
-     LIMIT 100`
-  ).all(orgId);
+     LIMIT ? OFFSET ?`
+  ).all(orgId, limit, offset);
 }
 
-async function listExpenses(db, orgId) {
-  return (await db.prepare('SELECT * FROM expenses WHERE organization_id = ? ORDER BY created_at DESC').all(orgId)).map(mapExpense);
+async function listExpenses(db, orgId, { limit = 500, offset = 0 } = {}) {
+  return (await db.prepare(
+    'SELECT * FROM expenses WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?'
+  ).all(orgId, limit, offset)).map(mapExpense);
 }
 
-async function listPayments(db, orgId) {
+async function listPayments(db, orgId, { limit = 500, offset = 0 } = {}) {
   return (await db.prepare(
     `SELECT p.*, r.file_name, r.file_size, r.mime_type, r.uploaded_at AS receipt_uploaded_at
      FROM payments p
      LEFT JOIN payment_receipts r ON r.payment_id = p.id AND r.organization_id = p.organization_id
      WHERE p.organization_id = ?
-     ORDER BY p.created_at DESC`
-  ).all(orgId)).map(mapPayment);
+     ORDER BY p.created_at DESC
+     LIMIT ? OFFSET ?`
+  ).all(orgId, limit, offset)).map(mapPayment);
+}
+
+async function getPaymentById(db, orgId, id) {
+  const row = await db.prepare(
+    `SELECT p.*, r.file_name, r.file_size, r.mime_type, r.uploaded_at AS receipt_uploaded_at
+     FROM payments p
+     LEFT JOIN payment_receipts r ON r.payment_id = p.id AND r.organization_id = p.organization_id
+     WHERE p.id = ? AND p.organization_id = ?`
+  ).get(id, orgId);
+  return row ? mapPayment(row) : null;
 }
 
 function mapAppearance(row) {
@@ -1125,23 +1207,242 @@ function mapAppearance(row) {
   };
 }
 
-export async function workspaceBundle(db, user, session) {
+async function countOrgRows(db, table, orgId) {
+  const row = await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE organization_id = ?`).get(orgId);
+  return Number(row?.n || 0);
+}
+
+export async function workspaceBundle(db, user, session, options = {}) {
   const ctx = await orgContext(db, user, session);
   const orgId = ctx.raw.org.id;
+  const page = parsePagination(options, { defaultLimit: 500, maxLimit: 1000 });
   const settings = await db.prepare('SELECT * FROM business_settings WHERE organization_id = ?').get(orgId);
-  const allow = (feature) => Boolean(ctx.entitlements?.[feature]);
+  const allow = (feature) => !plansEnforced() || Boolean(ctx.entitlements?.[feature]);
+  const [products, customers, suppliers, sales, purchases, expenses, payments, movements] = await Promise.all([
+    allow('inventory') ? listProducts(db, orgId, page) : [],
+    allow('customers') ? listCustomers(db, orgId, page) : [],
+    allow('suppliers') ? listSuppliers(db, orgId, page) : [],
+    allow('sales') ? listSales(db, orgId, page) : [],
+    allow('purchases') ? listPurchases(db, orgId, page) : [],
+    allow('expenses') ? listExpenses(db, orgId, page) : [],
+    allow('payments') ? listPayments(db, orgId, page) : [],
+    allow('inventory') ? listMovements(db, orgId, { limit: Math.min(page.limit, 100), offset: 0 }) : [],
+  ]);
+  const [productCount, customerCount, supplierCount, saleCount, purchaseCount, expenseCount, paymentCount] = await Promise.all([
+    allow('inventory') ? countOrgRows(db, 'products', orgId) : 0,
+    allow('customers') ? countOrgRows(db, 'customers', orgId) : 0,
+    allow('suppliers') ? countOrgRows(db, 'suppliers', orgId) : 0,
+    allow('sales') ? countOrgRows(db, 'sales', orgId) : 0,
+    allow('purchases') ? countOrgRows(db, 'purchases', orgId) : 0,
+    allow('expenses') ? countOrgRows(db, 'expenses', orgId) : 0,
+    allow('payments') ? countOrgRows(db, 'payments', orgId) : 0,
+  ]);
   return {
     ...publicView(ctx),
-    products: allow('inventory') ? await listProducts(db, orgId) : [],
-    customers: allow('customers') ? await listCustomers(db, orgId) : [],
-    suppliers: allow('suppliers') ? await listSuppliers(db, orgId) : [],
-    sales: allow('sales') ? await listSales(db, orgId) : [],
-    purchases: allow('purchases') ? await listPurchases(db, orgId) : [],
-    expenses: allow('expenses') ? await listExpenses(db, orgId) : [],
-    payments: allow('payments') ? await listPayments(db, orgId) : [],
-    movements: allow('inventory') ? await listMovements(db, orgId) : [],
+    products,
+    customers,
+    suppliers,
+    sales,
+    purchases,
+    expenses,
+    payments,
+    movements,
     appearance: mapAppearance(settings),
+    pagination: {
+      limit: page.limit,
+      offset: page.offset,
+      totals: {
+        products: productCount,
+        customers: customerCount,
+        suppliers: supplierCount,
+        sales: saleCount,
+        purchases: purchaseCount,
+        expenses: expenseCount,
+        payments: paymentCount,
+      },
+      hasMore: {
+        products: page.offset + products.length < productCount,
+        customers: page.offset + customers.length < customerCount,
+        suppliers: page.offset + suppliers.length < supplierCount,
+        sales: page.offset + sales.length < saleCount,
+        purchases: page.offset + purchases.length < purchaseCount,
+        expenses: page.offset + expenses.length < expenseCount,
+        payments: page.offset + payments.length < paymentCount,
+      },
+    },
   };
+}
+
+export async function dashboardSummary(db, user, session, { date } = {}) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'reports');
+  const orgId = ctx.raw.org.id;
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : nowIso().slice(0, 10);
+  const [salesToday, productStats, customerStats, supplierStats, paymentCash, saleCash, purchaseCash] = await Promise.all([
+    db.prepare(
+      `SELECT COALESCE(SUM(total), 0) AS total, COUNT(*) AS count
+       FROM sales WHERE organization_id = ? AND date = ? AND status != 'Returned'`
+    ).get(orgId, today),
+    db.prepare(
+      `SELECT COUNT(*) AS productCount,
+              COALESCE(SUM(CASE WHEN stock <= min_stock THEN 1 ELSE 0 END), 0) AS lowStock
+       FROM inventory WHERE organization_id = ?`
+    ).get(orgId),
+    db.prepare(
+      `SELECT COALESCE(SUM(outstanding_balance), 0) AS receivables, COUNT(*) AS count
+       FROM customers WHERE organization_id = ?`
+    ).get(orgId),
+    db.prepare(
+      `SELECT COALESCE(SUM(outstanding_payable), 0) AS payables, COUNT(*) AS count
+       FROM suppliers WHERE organization_id = ?`
+    ).get(orgId),
+    db.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'received' AND status = 'Completed' THEN amount_received ELSE 0 END), 0) AS inflow,
+              COALESCE(SUM(CASE WHEN direction = 'sent' AND status = 'Completed' THEN amount_paid ELSE 0 END), 0) AS outflow
+       FROM payments WHERE organization_id = ?`
+    ).get(orgId),
+    db.prepare(
+      `SELECT COALESCE(SUM(
+         CASE
+           WHEN status = 'Paid' THEN total
+           WHEN status = 'Partial' THEN total - ROUND(total * 0.5)
+           ELSE 0
+         END
+       ), 0) AS settled
+       FROM sales
+       WHERE organization_id = ? AND status != 'Returned' AND LOWER(COALESCE(payment_method, '')) NOT LIKE 'credit%'`
+    ).get(orgId),
+    db.prepare(
+      `SELECT COALESCE(SUM(
+         CASE
+           WHEN payment_status = 'Paid' THEN total_cost
+           WHEN payment_status = 'Partial' THEN total_cost - ROUND(total_cost * 0.5)
+           ELSE 0
+         END
+       ), 0) AS settled
+       FROM purchases
+       WHERE organization_id = ? AND payment_status != 'Returned'`
+    ).get(orgId),
+  ]);
+  const openingCash = Number(ctx.raw.org.cash_balance || 0);
+  const cashBalance = openingCash
+    + Number(paymentCash?.inflow || 0)
+    - Number(paymentCash?.outflow || 0)
+    + Number(saleCash?.settled || 0)
+    - Number(purchaseCash?.settled || 0);
+  return {
+    today,
+    currency: ctx.raw.org.currency || 'PKR',
+    salesToday: Number(salesToday?.total || 0),
+    salesTodayCount: Number(salesToday?.count || 0),
+    productCount: Number(productStats?.productCount || 0),
+    stockAlerts: Number(productStats?.lowStock || 0),
+    customerReceivables: Number(customerStats?.receivables || 0),
+    customerCount: Number(customerStats?.count || 0),
+    supplierPayables: Number(supplierStats?.payables || 0),
+    supplierCount: Number(supplierStats?.count || 0),
+    cashBalance,
+  };
+}
+
+export async function listProductsPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'inventory');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const search = str(query?.get?.('search') || '', 80);
+  const where = search ? `WHERE p.organization_id = ? AND (LOWER(p.name) LIKE ? OR LOWER(p.sku) LIKE ? OR LOWER(COALESCE(p.barcode, '')) LIKE ?)` : 'WHERE p.organization_id = ?';
+  const pattern = `%${search.toLowerCase()}%`;
+  const params = search ? [orgId, pattern, pattern, pattern] : [orgId];
+  const [rows, totalRow] = await Promise.all([
+    db.prepare(
+      `SELECT p.*, i.stock, i.min_stock, i.sold_units
+       FROM products p JOIN inventory i ON i.product_id = p.id
+       ${where} ORDER BY p.created_at DESC LIMIT ? OFFSET ?`
+    ).all(...params, page.limit, page.offset),
+    db.prepare(`SELECT COUNT(*) AS n FROM products p ${where}`).get(...params),
+  ]);
+  const total = Number(totalRow?.n || 0);
+  return { items: rows.map(mapProduct), total, limit: page.limit, offset: page.offset, hasMore: page.offset + rows.length < total };
+}
+
+export async function listCustomersPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'customers');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const [items, total] = await Promise.all([listCustomers(db, orgId, page), countOrgRows(db, 'customers', orgId)]);
+  return { items, total, limit: page.limit, offset: page.offset, hasMore: page.offset + items.length < total };
+}
+
+export async function listSuppliersPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'suppliers');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const [items, total] = await Promise.all([listSuppliers(db, orgId, page), countOrgRows(db, 'suppliers', orgId)]);
+  return { items, total, limit: page.limit, offset: page.offset, hasMore: page.offset + items.length < total };
+}
+
+export async function listSalesPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'sales');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(query?.get?.('from') || '') ? query.get('from') : '';
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(query?.get?.('to') || '') ? query.get('to') : '';
+  const clauses = ['organization_id = ?'];
+  const params = [orgId];
+  if (from) { clauses.push('date >= ?'); params.push(from); }
+  if (to) { clauses.push('date <= ?'); params.push(to); }
+  const where = clauses.join(' AND ');
+  const [rows, totalRow] = await Promise.all([
+    db.prepare(`SELECT * FROM sales WHERE ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...params, page.limit, page.offset),
+    db.prepare(`SELECT COUNT(*) AS n FROM sales WHERE ${where}`).get(...params),
+  ]);
+  const total = Number(totalRow?.n || 0);
+  return { items: rows.map(mapSale), total, limit: page.limit, offset: page.offset, hasMore: page.offset + rows.length < total };
+}
+
+export async function listPurchasesPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'purchases');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const [items, total] = await Promise.all([listPurchases(db, orgId, page), countOrgRows(db, 'purchases', orgId)]);
+  return { items, total, limit: page.limit, offset: page.offset, hasMore: page.offset + items.length < total };
+}
+
+export async function listExpensesPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'expenses');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const [items, total] = await Promise.all([listExpenses(db, orgId, page), countOrgRows(db, 'expenses', orgId)]);
+  return { items, total, limit: page.limit, offset: page.offset, hasMore: page.offset + items.length < total };
+}
+
+export async function listPaymentsPage(db, user, session, query) {
+  const ctx = await orgContext(db, user, session);
+  assertReadable(ctx, 'payments');
+  const orgId = ctx.raw.org.id;
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const direction = ['received', 'sent'].includes(query?.get?.('direction')) ? query.get('direction') : '';
+  const where = direction ? 'WHERE p.organization_id = ? AND p.direction = ?' : 'WHERE p.organization_id = ?';
+  const params = direction ? [orgId, direction] : [orgId];
+  const [rows, totalRow] = await Promise.all([
+    db.prepare(
+      `SELECT p.*, r.file_name, r.file_size, r.mime_type, r.uploaded_at AS receipt_uploaded_at
+       FROM payments p
+       LEFT JOIN payment_receipts r ON r.payment_id = p.id AND r.organization_id = p.organization_id
+       ${where}
+       ORDER BY p.created_at DESC
+       LIMIT ? OFFSET ?`
+    ).all(...params, page.limit, page.offset),
+    db.prepare(`SELECT COUNT(*) AS n FROM payments p ${where}`).get(...params),
+  ]);
+  const total = Number(totalRow?.n || 0);
+  return { items: rows.map(mapPayment), total, limit: page.limit, offset: page.offset, hasMore: page.offset + rows.length < total };
 }
 
 export async function switchOrganization(db, user, session, organizationId) {
@@ -1179,18 +1480,19 @@ async function recordMovement(db, orgId, productId, delta, reason) {
   ).run(randomUUID(), orgId, productId, delta, reason, nowIso());
 }
 
-async function nextDocId(db, table, _orgId, prefix) {
+async function nextDocId(db, table, orgId, prefix) {
   const allowed = { sales: 'sales', purchases: 'purchases', expenses: 'expenses', payments: 'payments' };
   const safeTable = allowed[table];
   if (!safeTable) throw new HttpError(500, 'Unknown document table.', 'SERVER_ERROR');
   const year = new Date().getUTCFullYear();
-  let sequence = 1001 + Number((await db.prepare(`SELECT COUNT(*) AS n FROM ${safeTable}`).get()).n || 0);
-  let id = `${prefix}-${year}-${sequence}`;
-  while (await db.prepare(`SELECT 1 AS ok FROM ${safeTable} WHERE id = ?`).get(id)) {
-    sequence += 1;
-    id = `${prefix}-${year}-${sequence}`;
+  const orgCount = Number((await db.prepare(`SELECT COUNT(*) AS n FROM ${safeTable} WHERE organization_id = ?`).get(orgId)).n || 0);
+  const sequence = 1001 + orgCount;
+  const candidate = `${prefix}-${year}-${sequence}`;
+  if (!(await db.prepare(`SELECT 1 AS ok FROM ${safeTable} WHERE id = ?`).get(candidate))) {
+    return candidate;
   }
-  return id;
+  const suffix = randomBytes(3).toString('hex').toUpperCase();
+  return `${prefix}-${year}-${sequence}-${suffix}`;
 }
 
 function paymentMethodOr(value, allowed, fallback) {
@@ -1241,9 +1543,11 @@ export async function saveProduct(db, user, session, input) {
       `UPDATE inventory SET stock = ?, min_stock = ?, updated_at = ? WHERE product_id = ? AND organization_id = ?`
     ).run(stock, minStock, ts, input.id, orgId);
   } else {
-    const count = (await db.prepare('SELECT COUNT(*) AS n FROM products WHERE organization_id = ?').get(orgId)).n;
-    if (count >= Number(ctx.limits.products || 0)) {
-      throw new HttpError(403, 'This plan has reached its product limit.', 'LIMIT_REACHED');
+    if (plansEnforced()) {
+      const count = (await db.prepare('SELECT COUNT(*) AS n FROM products WHERE organization_id = ?').get(orgId)).n;
+      if (!isWithinLimit(count, ctx.limits.products)) {
+        throw new HttpError(403, 'This plan has reached its product limit.', 'LIMIT_REACHED');
+      }
     }
     const id = randomUUID();
     await db.prepare(
@@ -1740,7 +2044,7 @@ export async function createBusinessPayment(db, user, session, input) {
   }
   await applyPaymentBalance(db, orgId, { ...row, party_id: row.party_id });
   return {
-    payment: (await listPayments(db, orgId)).find((payment) => payment.id === id),
+    payment: await getPaymentById(db, orgId, id),
     customers: await listCustomers(db, orgId),
     suppliers: await listSuppliers(db, orgId),
   };
@@ -1755,7 +2059,7 @@ export async function updatePaymentStatus(db, user, session, paymentId, status) 
   const orgId = ctx.raw.org.id;
   const current = await db.prepare('SELECT * FROM payments WHERE id = ? AND organization_id = ?').get(paymentId, orgId);
   if (!current) throw new HttpError(404, 'Payment not found.', 'NOT_FOUND');
-  if (current.status === status) return { payment: (await listPayments(db, orgId)).find((payment) => payment.id === paymentId) };
+  if (current.status === status) return { payment: await getPaymentById(db, orgId, paymentId) };
   const completed = status === 'Completed';
   await db.prepare(
     `UPDATE payments SET status = ?, amount_received = ?, amount_paid = ? WHERE id = ? AND organization_id = ?`
@@ -1770,7 +2074,7 @@ export async function updatePaymentStatus(db, user, session, paymentId, status) 
     await applyPaymentBalance(db, orgId, { ...current, status: 'Completed' });
   }
   return {
-    payment: (await listPayments(db, orgId)).find((payment) => payment.id === paymentId),
+    payment: await getPaymentById(db, orgId, paymentId),
     customers: await listCustomers(db, orgId),
     suppliers: await listSuppliers(db, orgId),
   };
@@ -1827,10 +2131,11 @@ export async function updateBusinessSettings(db, user, session, input) {
     );
   }
   if (Array.isArray(input.locations)) {
-    if (!ctx.entitlements.multiLocation && input.locations.length > 1) {
+    if (plansEnforced() && !ctx.entitlements.multiLocation && input.locations.length > 1) {
       throw new HttpError(403, 'Multiple locations are included on the Business plan.', 'FEATURE_NOT_IN_PLAN');
     }
-    const locations = input.locations.slice(0, Number(ctx.limits.locations || 1)).map((location) => ({
+    const maxLocations = plansEnforced() && ctx.limits.locations != null ? Number(ctx.limits.locations) : input.locations.length;
+    const locations = input.locations.slice(0, maxLocations).map((location) => ({
       name: str(location.name, 80),
       address: str(location.address, 180),
     })).filter((location) => location.name);
@@ -1854,9 +2159,11 @@ export async function inviteMember(db, user, session, input) {
   const email = normalizeEmail(input.email);
   const role = ['admin', 'staff', 'viewer'].includes(input.role) ? input.role : '';
   if (!email || !role) throw new HttpError(400, 'A verified email and role are required.', 'VALIDATION');
-  const count = (await db.prepare('SELECT COUNT(*) AS n FROM organization_members WHERE organization_id = ?').get(ctx.raw.org.id)).n;
-  if (count >= Number(ctx.limits.members || 1)) {
-    throw new HttpError(403, 'This plan has reached its user limit.', 'LIMIT_REACHED');
+  if (plansEnforced()) {
+    const count = (await db.prepare('SELECT COUNT(*) AS n FROM organization_members WHERE organization_id = ?').get(ctx.raw.org.id)).n;
+    if (!isWithinLimit(count, ctx.limits.members)) {
+      throw new HttpError(403, 'This plan has reached its user limit.', 'LIMIT_REACHED');
+    }
   }
   const memberUser = await db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!memberUser?.email_verified_at) {
@@ -1927,34 +2234,37 @@ export async function adminOverview(db, user) {
   };
 }
 
-export async function adminOrganizations(db, user) {
+export async function adminOrganizations(db, user, query) {
   await assertAdmin(db, user);
+  const { limit, offset } = parsePagination(query, { defaultLimit: 200, maxLimit: 500 });
   return await db.prepare(
     `SELECT o.id, o.name, o.country, o.status, o.created_at AS createdAt, u.email AS ownerEmail,
             s.status AS subscriptionStatus, s.plan_id AS planId
      FROM organizations o
      JOIN users u ON u.id = o.owner_user_id
      LEFT JOIN subscriptions s ON s.organization_id = o.id
-     ORDER BY o.created_at DESC LIMIT 200`
-  ).all();
+     ORDER BY o.created_at DESC LIMIT ? OFFSET ?`
+  ).all(limit, offset);
 }
 
-export async function adminUsers(db, user) {
+export async function adminUsers(db, user, query) {
   await assertAdmin(db, user);
+  const { limit, offset } = parsePagination(query, { defaultLimit: 200, maxLimit: 500 });
   return await db.prepare(
     `SELECT id, full_name AS fullName, email, email_verified_at AS emailVerifiedAt,
             is_platform_admin AS isPlatformAdmin, created_at AS createdAt
-     FROM users ORDER BY created_at DESC LIMIT 200`
-  ).all();
+     FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?`
+  ).all(limit, offset);
 }
 
-export async function adminEvents(db, user) {
+export async function adminEvents(db, user, query) {
   await assertAdmin(db, user);
+  const { limit, offset } = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
   return await db.prepare(
     `SELECT id, organization_id AS organizationId, subscription_id AS subscriptionId,
             event_type AS eventType, created_at AS createdAt
-     FROM subscription_events ORDER BY created_at DESC LIMIT 100`
-  ).all();
+     FROM subscription_events ORDER BY created_at DESC LIMIT ? OFFSET ?`
+  ).all(limit, offset);
 }
 
 export async function setOrganizationSuspended(db, user, organizationId, suspended) {
@@ -1989,10 +2299,11 @@ export async function adminUpdatePlan(db, user, planId, input) {
   return await readPlan(db, planId);
 }
 
-export async function stockMovements(db, user, session) {
+export async function stockMovements(db, user, session, query) {
   const ctx = await orgContext(db, user, session);
   assertReadable(ctx, 'inventory');
-  return { movements: await listMovements(db, ctx.raw.org.id) };
+  const page = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  return { movements: await listMovements(db, ctx.raw.org.id, page), limit: page.limit, offset: page.offset };
 }
 
 export async function adjustInventory(db, user, session, input) {
@@ -2066,8 +2377,9 @@ export async function createWarehouse(db, user, session, input) {
   if (!name) throw new HttpError(400, 'Warehouse name is required.', 'VALIDATION');
   const orgId = ctx.raw.org.id;
   const count = (await db.prepare('SELECT COUNT(*) AS n FROM warehouses WHERE organization_id = ?').get(orgId)).n;
-  const cap = Number(ctx.limits.warehouses ?? 1);
-  if (count >= cap) throw new HttpError(403, 'This plan has reached its warehouse limit.', 'LIMIT_REACHED');
+  if (plansEnforced() && !isWithinLimit(count, ctx.limits.warehouses)) {
+    throw new HttpError(403, 'This plan has reached its warehouse limit.', 'LIMIT_REACHED');
+  }
   const id = randomUUID();
   const ts = nowIso();
   const isFirst = count === 0;
@@ -2139,9 +2451,11 @@ export async function createBranch(db, user, session, input) {
   const name = str(input.name, 120);
   if (!name) throw new HttpError(400, 'Branch name is required.', 'VALIDATION');
   const orgId = ctx.raw.org.id;
-  const count = (await db.prepare('SELECT COUNT(*) AS n FROM branches WHERE organization_id = ?').get(orgId)).n;
-  if (count >= Number(ctx.limits.locations ?? 1)) {
-    throw new HttpError(403, 'This plan has reached its branch limit.', 'LIMIT_REACHED');
+  if (plansEnforced()) {
+    const count = (await db.prepare('SELECT COUNT(*) AS n FROM branches WHERE organization_id = ?').get(orgId)).n;
+    if (!isWithinLimit(count, ctx.limits.locations)) {
+      throw new HttpError(403, 'This plan has reached its branch limit.', 'LIMIT_REACHED');
+    }
   }
   const id = randomUUID();
   await db.prepare(
@@ -2151,20 +2465,30 @@ export async function createBranch(db, user, session, input) {
   return await listBranches(db, user, session);
 }
 
-export async function listAudit(db, user, session) {
+export async function listAudit(db, user, session, query) {
   const ctx = await orgContext(db, user, session);
   assertReadable(ctx, 'audit');
-  return {
-    events: (await db.prepare(
+  const { limit, offset } = parsePagination(query, { defaultLimit: 100, maxLimit: 500 });
+  const orgId = ctx.raw.org.id;
+  const [rows, total] = await Promise.all([
+    db.prepare(
       `SELECT id, action, entity, detail, created_at FROM audit_events
-       WHERE organization_id = ? ORDER BY created_at DESC LIMIT 50`
-    ).all(ctx.raw.org.id)).map((row) => ({
+       WHERE organization_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`
+    ).all(orgId, limit, offset),
+    countOrgRows(db, 'audit_events', orgId),
+  ]);
+  return {
+    events: rows.map((row) => ({
       id: row.id,
       action: row.action,
       entity: row.entity || '',
       detail: row.detail || '',
       createdAt: row.created_at,
     })),
+    total,
+    limit,
+    offset,
+    hasMore: offset + rows.length < total,
   };
 }
 
@@ -2173,10 +2497,11 @@ export async function findByBarcode(db, user, session, code) {
   assertReadable(ctx, 'pos');
   const barcode = str(code, 60);
   if (!barcode) throw new HttpError(400, 'Enter a barcode.', 'VALIDATION');
-  const product = await db.prepare(
-    'SELECT id FROM products WHERE organization_id = ? AND barcode = ?'
+  const row = await db.prepare(
+    `SELECT p.*, i.stock, i.min_stock, i.sold_units
+     FROM products p JOIN inventory i ON i.product_id = p.id
+     WHERE p.organization_id = ? AND p.barcode = ?`
   ).get(ctx.raw.org.id, barcode);
-  if (!product) throw new HttpError(404, 'No product in this workspace uses that barcode.', 'NOT_FOUND');
-  const match = (await listProducts(db, ctx.raw.org.id)).find((item) => item.id === product.id);
-  return { product: match };
+  if (!row) throw new HttpError(404, 'No product in this workspace uses that barcode.', 'NOT_FOUND');
+  return { product: mapProduct(row) };
 }

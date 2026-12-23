@@ -21,9 +21,17 @@ import {
   createPurchase,
   createSale,
   createSupplier,
+  dashboardSummary,
   describePayments,
   inviteMember,
+  listCustomersPage,
+  listExpensesPage,
+  listPaymentsPage,
+  listProductsPage,
   listPublicPlans,
+  listPurchasesPage,
+  listSalesPage,
+  listSuppliersPage,
   loginUser,
   logoutUser,
   readAuth,
@@ -65,6 +73,7 @@ import {
   getPaymentSettings,
   listManualPayments,
   manualPaymentView,
+  notifyPaymentAvailability,
   ownReceipt,
   rejectManualPayment,
   resendManualOtp,
@@ -143,9 +152,18 @@ function readBody(req) {
 }
 
 const hits = new Map();
+let lastHitSweep = Date.now();
 
 function rateLimit(key, limit, windowMs) {
   const now = Date.now();
+  if (now - lastHitSweep > 5 * 60 * 1000 || hits.size > 10_000) {
+    lastHitSweep = now;
+    for (const [k, times] of hits.entries()) {
+      const alive = times.filter((time) => now - time < windowMs);
+      if (alive.length) hits.set(k, alive);
+      else hits.delete(k);
+    }
+  }
   const recent = (hits.get(key) || []).filter((time) => now - time < windowMs);
   if (recent.length >= limit) {
     hits.set(key, recent);
@@ -364,6 +382,9 @@ async function route(req, res, db, rawBody) {
   params = match('POST', '/api/billing/manual-payment/resend', req);
   if (params) return send(res, 200, await resendManualOtp(db, auth.user, auth.session));
 
+  params = match('POST', '/api/billing/manual-payment/notify', req);
+  if (params) return send(res, 200, await notifyPaymentAvailability(db, auth.user, auth.session));
+
   params = match('GET', '/api/billing/manual-payment/receipt/:id', req);
   if (params) return send(res, 200, await ownReceipt(db, auth.user, auth.session, params.id));
 
@@ -371,7 +392,31 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 200, await completeOnboarding(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/workspace', req);
-  if (params) return send(res, 200, await workspaceBundle(db, auth.user, auth.session));
+  if (params) return send(res, 200, await workspaceBundle(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/dashboard/summary', req);
+  if (params) return send(res, 200, await dashboardSummary(db, auth.user, auth.session, { date: req.query?.get('date') || '' }));
+
+  params = match('GET', '/api/products', req);
+  if (params) return send(res, 200, await listProductsPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/customers', req);
+  if (params) return send(res, 200, await listCustomersPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/suppliers', req);
+  if (params) return send(res, 200, await listSuppliersPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/sales', req);
+  if (params) return send(res, 200, await listSalesPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/purchases', req);
+  if (params) return send(res, 200, await listPurchasesPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/expenses', req);
+  if (params) return send(res, 200, await listExpensesPage(db, auth.user, auth.session, req.query));
+
+  params = match('GET', '/api/payments', req);
+  if (params) return send(res, 200, await listPaymentsPage(db, auth.user, auth.session, req.query));
 
   params = match('POST', '/api/session/organization', req);
   if (params) return send(res, 200, await switchOrganization(db, auth.user, auth.session, body.organizationId));
@@ -425,7 +470,7 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 200, await returnPurchase(db, auth.user, auth.session, params.id, body));
 
   params = match('GET', '/api/inventory/movements', req);
-  if (params) return send(res, 200, await stockMovements(db, auth.user, auth.session));
+  if (params) return send(res, 200, await stockMovements(db, auth.user, auth.session, req.query));
 
   params = match('GET', '/api/warehouses', req);
   if (params) return send(res, 200, await listWarehouses(db, auth.user, auth.session));
@@ -443,7 +488,7 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 201, await createBranch(db, auth.user, auth.session, body));
 
   params = match('GET', '/api/audit', req);
-  if (params) return send(res, 200, await listAudit(db, auth.user, auth.session));
+  if (params) return send(res, 200, await listAudit(db, auth.user, auth.session, req.query));
 
   params = match('GET', '/api/products/barcode/:code', req);
   if (params) return send(res, 200, await findByBarcode(db, auth.user, auth.session, params.code));
@@ -467,13 +512,13 @@ async function route(req, res, db, rawBody) {
   if (params) return send(res, 200, await adminOverview(db, auth.user));
 
   params = match('GET', '/api/admin/organizations', req);
-  if (params) return send(res, 200, { organizations: await adminOrganizations(db, auth.user) });
+  if (params) return send(res, 200, { organizations: await adminOrganizations(db, auth.user, req.query) });
 
   params = match('GET', '/api/admin/users', req);
-  if (params) return send(res, 200, { users: await adminUsers(db, auth.user) });
+  if (params) return send(res, 200, { users: await adminUsers(db, auth.user, req.query) });
 
   params = match('GET', '/api/admin/events', req);
-  if (params) return send(res, 200, { events: await adminEvents(db, auth.user) });
+  if (params) return send(res, 200, { events: await adminEvents(db, auth.user, req.query) });
 
   params = match('POST', '/api/admin/organizations/:id/suspend', req);
   if (params) return send(res, 200, await setOrganizationSuspended(db, auth.user, params.id, true));
@@ -513,6 +558,7 @@ export function createServer(db) {
     try {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       req.pathname = url.pathname.replace(/\/$/, '') || '/';
+      req.query = url.searchParams;
       const webhook = req.pathname === '/api/billing/webhook';
       if (!webhook && req.headers.origin && !originAllowed(req)) {
         send(res, 403, { error: 'This origin is not allowed.', code: 'BAD_ORIGIN' });
@@ -566,7 +612,7 @@ export async function startServer({ dbPath, port = 8787, host = '127.0.0.1', dat
 const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (invokedDirectly) {
   const port = Number(process.env.PORT || 8787);
-  const host = process.env.HOST || '127.0.0.1';
+  const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   startServer({ port, host }).then((server) => {
     const address = server.address();
     console.log(`DukaanOS API listening on http://${host}:${address.port}`);

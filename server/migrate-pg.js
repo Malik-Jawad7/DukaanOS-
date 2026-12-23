@@ -9,6 +9,7 @@ const MIGRATIONS = [
   { id: '20261208000000', file: '../supabase/migrations/20261208000000_init.sql' },
   { id: '20261214000000', file: '../supabase/migrations/20261214000000_manual_payments.sql' },
   { id: '20261215000000', file: '../supabase/migrations/20261215000000_payment_verification_security.sql' },
+  { id: '20261215010000', file: '../supabase/migrations/20261215010000_checkout_methods.sql' },
 ];
 const SMOKE_SCHEMA = /^dukaanos_smoke_[0-9a-f]+$/;
 

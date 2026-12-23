@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Banknote, BarChart3, Boxes, CreditCard, Quote, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
+import { ArrowRight, BarChart3, Boxes, CreditCard, Quote, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
 import { api } from '../../lib/api';
+import { localToday, useApp } from '../../context/AppContext';
+import ShopSnapshotCard from '../../components/dashboard/ShopSnapshotCard';
 
 const MODULES = [
   { icon: Store, title: 'Sales management', body: 'Invoices, payment status, and a customer ledger that belongs only to your shop.' },
@@ -16,16 +18,9 @@ const MODULES = [
 
 const STEPS = [
   { n: '01', title: 'Create your account', body: 'Register with your name, business email, and shop details. Verify the email before signing in.' },
-  { n: '02', title: 'Choose a plan', body: 'Start the one-time 7-day trial, or select a monthly plan. Paid plans wait for confirmed payment.' },
-  { n: '03', title: 'Set up the workspace', body: 'Add the address, currency, and financial year. That creates your business workspace.' },
+  { n: '02', title: 'Start on Free — all features open', body: 'Every registered workspace currently gets full access to all Business features with no arbitrary user or product caps.' },
+  { n: '03', title: 'Set up the workspace', body: 'Add the address, currency, and financial year. That creates your private business workspace.' },
   { n: '04', title: 'Run the shop', body: 'Record sales, stock, and purchases. Another customer cannot see this data.' },
-];
-
-const SHOP_SAMPLE = [
-  { icon: Banknote, label: 'Sales today', value: 'Your invoices', trend: 'After you sell', note: 'Counted from this workspace' },
-  { icon: AlertTriangle, label: 'Stock alerts', value: 'Your products', trend: 'Low stock', note: 'Counted from this workspace' },
-  { icon: Truck, label: 'Supplier payables', value: 'Your bills', trend: 'Open bills', note: 'Counted from this workspace' },
-  { icon: Wallet, label: 'Cash balance', value: 'Your register', trend: 'On hand', note: 'Counted from this workspace' },
 ];
 
 const TESTIMONIALS = [
@@ -42,52 +37,64 @@ const FAQS = [
 ];
 
 export default function LandingPage() {
+  const { auth, activeBusiness, formatMoney } = useApp();
   const [plans, setPlans] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const signedInWorkspace = Boolean(auth?.user && activeBusiness?.id);
 
   useEffect(() => {
     api('/api/plans').then((data) => setPlans(data.plans || [])).catch(() => setPlans([]));
   }, []);
 
+  useEffect(() => {
+    if (!signedInWorkspace) {
+      setSummary(null);
+      return;
+    }
+    let active = true;
+    const today = localToday();
+    api(`/api/dashboard/summary?date=${encodeURIComponent(today)}`)
+      .then((data) => {
+        if (active) setSummary(data);
+      })
+      .catch(() => {
+        if (active) setSummary(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [signedInWorkspace, activeBusiness?.id]);
+
   return (
     <main>
-      <section className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-16 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:py-24">
+      <section className="mx-auto grid max-w-6xl items-center gap-10 px-4 py-14 sm:px-6 lg:grid-cols-[1.02fr_0.98fr] lg:py-20">
         <div>
           <p className="text-sm font-semibold uppercase tracking-[0.18em] text-emerald-700">Business operating system</p>
           <h1 className="mt-3 font-display text-4xl font-bold tracking-tight text-slate-950 sm:text-6xl">Complete control of your business.</h1>
-          <p className="mt-5 max-w-xl text-lg text-slate-600">DukaanOS gives every customer a private workspace for sales, inventory, purchases, suppliers, and payments. Your books stay yours.</p>
+          <p className="mt-5 max-w-xl text-lg text-slate-600">DukaanOS gives every customer a private workspace for sales, POS, inventory, purchases, suppliers, branches, and payments. All Business features are included on the Free plan.</p>
           <div className="mt-8 flex flex-wrap gap-3">
-            <Link to="/signup" className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700">
-              Get Started <ArrowRight className="h-4 w-4" />
+            <Link to={signedInWorkspace ? '/dashboard' : '/signup'} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-700">
+              {signedInWorkspace ? 'Open Dashboard' : 'Get Started Free'} <ArrowRight className="h-4 w-4" />
             </Link>
-            <Link to="/signin" className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50">
-              Sign In
+            <Link to={signedInWorkspace ? '/sales' : '/signin'} className="rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 transition hover:bg-slate-50">
+              {signedInWorkspace ? 'View Sales' : 'Sign In'}
             </Link>
           </div>
         </div>
-        <div className="rounded-3xl bg-[#0B1324] p-5 text-white shadow-xl sm:p-6">
-          <p className="text-xs uppercase tracking-wider text-emerald-300">Workspace illustration</p>
-          <p className="mt-2 font-display text-2xl font-semibold">Today in your shop</p>
-          <div className="mt-6 grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-            {SHOP_SAMPLE.map((item) => (
-              <div key={item.label} className="rounded-2xl border border-white/10 bg-white/5 p-4 transition duration-200 hover:-translate-y-0.5 hover:border-emerald-400/40">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs text-slate-400">{item.label}</p>
-                  <item.icon className="h-4 w-4 text-emerald-300" />
-                </div>
-                <p className="mt-3 font-display text-2xl font-semibold tabular-nums">{item.value}</p>
-                <p className="mt-2 text-xs text-emerald-200">{item.trend}</p>
-                <p className="text-xs text-slate-500">{item.note}</p>
-              </div>
-            ))}
-          </div>
-          <p className="mt-4 text-xs leading-5 text-slate-400">Illustrative demo data. Registered workspaces maintain their own private business records.</p>
-        </div>
+        <ShopSnapshotCard
+          workspaceName={signedInWorkspace ? activeBusiness.name : undefined}
+          metrics={summary}
+          formatMoney={formatMoney}
+          dateLabel={summary?.today}
+          ctaTo={signedInWorkspace ? '/dashboard' : '/signup'}
+          ctaLabel={signedInWorkspace ? 'Open dashboard' : 'Start free'}
+        />
       </section>
 
       <section className="border-y border-slate-200 bg-white">
         <div className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
           <h2 className="font-display text-3xl font-bold text-slate-950">One system for the counter and the back office</h2>
-          <p className="mt-3 max-w-2xl text-slate-600">DukaanOS is the same product behind the marketing site and the signed-in dashboard. Plans decide which modules a workspace can change.</p>
+          <p className="mt-3 max-w-2xl text-slate-600">DukaanOS is the same product behind the marketing site and the signed-in dashboard. Every workspace currently includes all Business features with separate, private tenant data.</p>
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {MODULES.map((item) => (
               <article key={item.title} className="rounded-2xl border border-slate-200 p-5">
@@ -129,6 +136,7 @@ export default function LandingPage() {
                 <p className="text-sm text-slate-300">{plan.audience}</p>
                 <h3 className="mt-2 font-display text-xl font-bold">{plan.name}</h3>
                 <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
+                <p className="mt-2 text-xs text-emerald-200/90">All Business features included</p>
                 <Link to={`/signup?plan=${plan.id}`} className="mt-4 inline-flex text-sm font-semibold text-emerald-300">Choose {plan.name}</Link>
               </article>
             ))}

@@ -92,6 +92,8 @@ export function AppProvider({ children }) {
       entitlements: workspace.entitlements || {},
       limits: workspace.limits || {},
       accessMode: workspace.accessMode,
+      plansUnlocked: Boolean(workspace.plansUnlocked),
+      workspacePagination: workspace.pagination || null,
       payments: workspace.payments,
       error: null,
     }));
@@ -502,6 +504,8 @@ export function AppProvider({ children }) {
     entitlements: auth.entitlements || {},
     planFeatures: auth.planFeatures || {},
     accessMode: auth.accessMode || 'none',
+    plansUnlocked: Boolean(auth.plansUnlocked),
+    workspacePagination: auth.workspacePagination || null,
     subscription: auth.subscription || null,
     businesses,
     activeBusiness,

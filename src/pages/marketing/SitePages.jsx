@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Boxes, ClipboardList, FileText, Store, Truck, Users, Wallet } from 'lucide-react';
-import { FEATURE_LABELS, PLANS } from '../../../shared/plans.js';
+import { FEATURE_LABELS, PLANS, formatPlanLimit } from '../../../shared/plans.js';
 import { api } from '../../lib/api';
 import Field, { inputClass } from '../../components/ui/Field';
 import Button from '../../components/ui/Button';
@@ -181,7 +181,7 @@ export function PricingPage() {
   return (
     <main className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
       <h1 className="font-display text-4xl font-bold">Pricing</h1>
-      <p className="mt-3 max-w-2xl text-slate-600">All prices are monthly and come from one catalogue. The free trial is $0 for 7 days, once per eligible email. A second signup with the same email does not start another trial. Paid plans stay inactive until the server confirms payment.</p>
+      <p className="mt-3 max-w-2xl text-slate-600">All prices are preserved in the catalogue. Currently, the Free plan ($0) and every registered workspace include all Business features with no arbitrary app-level user, product, or record caps.</p>
       {loading && <p className="mt-6 text-sm text-slate-500">Loading the pricing catalogue…</p>}
       {error && (
         <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
@@ -211,7 +211,7 @@ export function PricingPage() {
                 <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-700">
                   {plan.highlights.map((item) => <li key={item}>{item}</li>)}
                 </ul>
-                <Link to={`/signup?plan=${plan.id}`} className="mt-6 rounded-lg bg-[#0F172A] px-3 py-2.5 text-center text-sm font-semibold text-white">{plan.id === 'trial' ? 'Start free trial' : `Choose ${plan.name}`}</Link>
+                <Link to={`/signup?plan=${plan.id}`} className="mt-6 rounded-lg bg-[#0F172A] px-3 py-2.5 text-center text-sm font-semibold text-white">{plan.id === 'trial' ? 'Start Free' : `Choose ${plan.name}`}</Link>
               </article>
             ))}
           </div>
@@ -234,15 +234,20 @@ export function PricingPage() {
                 ))}
                 <tr className="border-t border-slate-100">
                   <td className="px-4 py-3">Users</td>
-                  {visiblePlans.map((plan) => <td key={plan.id} className="px-4 py-3">{plan.limits?.members}</td>)}
+                  {visiblePlans.map((plan) => <td key={plan.id} className="px-4 py-3">{formatPlanLimit(plan.limits?.members)}</td>)}
                 </tr>
                 <tr className="border-t border-slate-100">
                   <td className="px-4 py-3">Locations</td>
-                  {visiblePlans.map((plan) => <td key={plan.id} className="px-4 py-3">{plan.limits?.locations}</td>)}
+                  {visiblePlans.map((plan) => <td key={plan.id} className="px-4 py-3">{formatPlanLimit(plan.limits?.locations)}</td>)}
+                </tr>
+                <tr className="border-t border-slate-100">
+                  <td className="px-4 py-3">Products</td>
+                  {visiblePlans.map((plan) => <td key={plan.id} className="px-4 py-3">{formatPlanLimit(plan.limits?.products)}</td>)}
                 </tr>
               </tbody>
             </table>
           </div>
+          <p className="mt-3 text-xs text-slate-500">*No arbitrary application-level limits. Actual capacity scales with your hosting and database infrastructure.</p>
         </>
       )}
     </main>
