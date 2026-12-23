@@ -116,17 +116,20 @@ function setSessionCookie(res, token, req) {
   // A browser on the Vercel site calling an API on another host will not store a Lax cookie.
   // SameSite=None requires Secure. Partitioned keeps that cookie tied to the
   // Vercel site after browsers block unpartitioned cross-site cookies.
+  const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+  const isHttps = process.env.NODE_ENV === 'production'
+    || String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim() === 'https'
+    || String(req?.headers?.origin || '').startsWith('https:');
   let crossSite = false;
   try {
     const originHost = new URL(req?.headers?.origin || '').host;
-    const host = req?.headers?.host || '';
-    crossSite = Boolean(originHost) && originHost !== host && String(req.headers.origin).startsWith('https:');
+    crossSite = Boolean(originHost) && Boolean(host) && originHost !== host && String(req.headers.origin).startsWith('https:');
   } catch {
     crossSite = false;
   }
   const sameSite = crossSite
     ? '; Secure; SameSite=None; Partitioned'
-    : `; SameSite=Lax${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`;
+    : `; SameSite=Lax${isHttps ? '; Secure' : ''}`;
   res.setHeader(
     'Set-Cookie',
     `${COOKIE}=${encodeURIComponent(token || '')}; HttpOnly; Path=/; Max-Age=${maxAge}${sameSite}`
@@ -134,6 +137,13 @@ function setSessionCookie(res, token, req) {
 }
 
 function readBody(req) {
+  if (typeof req.rawBody === 'string') return Promise.resolve(req.rawBody);
+  if (Buffer.isBuffer(req.rawBody)) return Promise.resolve(req.rawBody.toString('utf8'));
+  if (req.body != null && req.readableEnded) {
+    if (typeof req.body === 'string') return Promise.resolve(req.body);
+    if (Buffer.isBuffer(req.body)) return Promise.resolve(req.body.toString('utf8'));
+    return Promise.resolve(JSON.stringify(req.body));
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -177,6 +187,14 @@ function rateLimit(key, limit, windowMs) {
 function originAllowed(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
+  // Same-origin requests on Vercel preview/production domains always match host.
+  try {
+    const originHost = new URL(origin).host;
+    const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(',')[0].trim();
+    if (host && originHost === host) return true;
+  } catch {
+    return false;
+  }
   const allowed = new Set([
     appOrigin(),
     'http://localhost:5173',
@@ -553,45 +571,45 @@ async function route(req, res, db, rawBody) {
   throw new HttpError(404, 'Not found.', 'NOT_FOUND');
 }
 
-export function createServer(db) {
-  return http.createServer(async (req, res) => {
-    try {
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
-      req.pathname = url.pathname.replace(/\/$/, '') || '/';
-      req.query = url.searchParams;
-      const webhook = req.pathname === '/api/billing/webhook';
-      if (!webhook && req.headers.origin && !originAllowed(req)) {
-        send(res, 403, { error: 'This origin is not allowed.', code: 'BAD_ORIGIN' });
-        return;
-      }
-      res.dukaanosCors = webhook ? {} : corsHeaders(req);
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204, {
-          ...res.dukaanosCors,
-          'Access-Control-Max-Age': '600',
-        });
-        res.end();
-        return;
-      }
-      const rawBody = ['GET', 'HEAD'].includes(req.method) ? '' : await readBody(req);
-      if (req.pathname === '/api/billing/webhook') {
-        await route(req, res, db, rawBody);
-        return;
-      }
-      await route(req, res, db, rawBody);
-    } catch (error) {
-      if (error instanceof SyntaxError) {
-        send(res, 400, { error: 'Invalid JSON.', code: 'BAD_JSON' });
-        return;
-      }
-      if (error instanceof HttpError) {
-        send(res, error.status, { error: error.message, code: error.code });
-        return;
-      }
-      console.error(error);
-      if (!res.headersSent) send(res, 500, { error: 'Something went wrong.', code: 'SERVER_ERROR' });
+export async function handleApiRequest(req, res, db, options = {}) {
+  try {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    req.pathname = (options.pathname || url.pathname).replace(/\/$/, '') || '/';
+    req.query = options.query || url.searchParams;
+    const webhook = req.pathname === '/api/billing/webhook';
+    if (!webhook && req.headers.origin && !originAllowed(req)) {
+      send(res, 403, { error: 'This origin is not allowed.', code: 'BAD_ORIGIN' });
+      return;
     }
-  });
+    res.dukaanosCors = webhook ? {} : corsHeaders(req);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        ...res.dukaanosCors,
+        'Access-Control-Max-Age': '600',
+      });
+      res.end();
+      return;
+    }
+    const rawBody = ['GET', 'HEAD'].includes(req.method)
+      ? ''
+      : (options.rawBody != null ? options.rawBody : await readBody(req));
+    await route(req, res, db, rawBody);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      send(res, 400, { error: 'Invalid JSON.', code: 'BAD_JSON' });
+      return;
+    }
+    if (error instanceof HttpError) {
+      send(res, error.status, { error: error.message, code: error.code });
+      return;
+    }
+    console.error(error);
+    if (!res.headersSent) send(res, 500, { error: 'Something went wrong.', code: 'SERVER_ERROR' });
+  }
+}
+
+export function createServer(db) {
+  return http.createServer((req, res) => handleApiRequest(req, res, db));
 }
 
 export async function startServer({ dbPath, port = 8787, host = '127.0.0.1', databaseUrl } = {}) {

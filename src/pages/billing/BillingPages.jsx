@@ -14,10 +14,12 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { formatPkr } from '../../../shared/plans.js';
 import { useApp } from '../../context/AppContext';
 import Button from '../../components/ui/Button';
 import Field, { inputClass } from '../../components/ui/Field';
 import LogoMark from '../../components/brand/LogoMark';
+import WhatsAppButton from '../../components/marketing/WhatsAppButton';
 
 function moneyDate(value) {
   if (!value) return '—';
@@ -54,24 +56,25 @@ export function PlansPage() {
       <div className="mx-auto max-w-6xl">
         <LogoMark />
         <h1 className="mt-8 font-display text-4xl font-bold">Choose a plan</h1>
-        <p className="mt-2 max-w-2xl text-slate-600">The free trial opens the dashboard with trial modules only. Starter, Growth, and Business stay locked until a platform admin verifies the transfer and you confirm the email code.</p>
+        <p className="mt-2 max-w-2xl text-slate-600">Free (PKR 0) unlocks all Business features. Paid plans (Starter PKR 1,500, Growth PKR 2,000, Business PKR 3,000) activate after admin verifies your Easypaisa or JazzCash transfer.</p>
         {error && <p className="mt-4 text-sm text-rose-600">{error}</p>}
         <div className="mt-8 grid gap-4 lg:grid-cols-4">
           {plans.map((plan) => (
             <article key={plan.id} className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5">
               <h2 className="font-display text-2xl font-bold">{plan.name}</h2>
-              <p className="mt-2 font-display text-3xl">${plan.priceUsd}<span className="text-sm text-slate-500">/month</span></p>
-              <p className="mt-2 text-sm text-slate-600">{plan.trialDays ? `${plan.trialDays}-day trial, once per email.` : 'Billed monthly after payment is verified.'}</p>
+              <p className="mt-2 font-display text-3xl tabular-nums">{formatPkr(plan.pricePkr)}<span className="text-sm text-slate-500">/month</span></p>
+              <p className="mt-2 text-sm text-slate-600">{plan.id === 'trial' ? 'All Business features unlocked at PKR 0.' : 'Billed monthly via Easypaisa or JazzCash.'}</p>
               <ul className="mt-4 flex-1 space-y-1 text-sm text-slate-700">
                 {plan.highlights.slice(0, 6).map((item) => <li key={item}>{item}</li>)}
               </ul>
               <Button className="mt-5" disabled={pending === plan.id} onClick={() => choose(plan.id)}>
-                {pending === plan.id ? 'Working…' : plan.id === 'trial' ? 'Start free trial' : 'Pay now'}
+                {pending === plan.id ? 'Working…' : plan.id === 'trial' ? 'Start Free' : 'Pay now'}
               </Button>
             </article>
           ))}
         </div>
       </div>
+      <WhatsAppButton />
     </div>
   );
 }
@@ -124,16 +127,15 @@ export function CheckoutPage() {
   const navigate = useNavigate();
   const [view, setView] = useState(null);
   const [billing, setBilling] = useState(null);
-  const [paymentMethod, setPaymentMethod] = useState('bank_transfer');
-  const [paymentFormOpen, setPaymentFormOpen] = useState(false);
-  const [paymentCurrency, setPaymentCurrency] = useState('USD');
+  const [paymentMethod, setPaymentMethod] = useState('easypaisa');
+  const [paymentFormOpen, setPaymentFormOpen] = useState(true);
   const [reportedAmount, setReportedAmount] = useState('');
   const [referenceId, setReferenceId] = useState('');
   const [senderName, setSenderName] = useState('');
   const [senderAccount, setSenderAccount] = useState('');
   const [recipientEntered, setRecipientEntered] = useState('');
   const [paymentDate, setPaymentDate] = useState('');
-  const [receiptConfirmedSuccess, setReceiptConfirmedSuccess] = useState(false);
+  const [receiptConfirmedSuccess, setReceiptConfirmedSuccess] = useState(true);
   const [receipt, setReceipt] = useState(null);
   const [code, setCode] = useState('');
   const [phrase, setPhrase] = useState('');
@@ -157,9 +159,8 @@ export function CheckoutPage() {
     setBilling(summary);
     const instr = manual?.instructions;
     if (instr) {
-      const defaultCurrency = instr.pkrConfigured && !instr.usdConfigured ? 'PKR' : 'USD';
-      setPaymentCurrency((prev) => (prev === 'PKR' && !instr.pkrConfigured ? 'USD' : (prev || defaultCurrency)));
-      if (!instr.walletConfigured) setPaymentMethod('bank_transfer');
+      if (instr.amountPkr != null) setReportedAmount((prev) => prev || String(instr.amountPkr));
+      if (instr.receiverNumber) setRecipientEntered((prev) => prev || instr.receiverNumber);
     }
   };
 
@@ -181,23 +182,17 @@ export function CheckoutPage() {
   const availableMethods = (instructions?.paymentMethods || []).filter((item) => item.available);
   const selectedMethodInfo = availableMethods.find((item) => item.id === paymentMethod) || availableMethods[0] || null;
 
-  const expectedForSelected = instructions
-    ? (paymentCurrency === 'PKR' ? instructions.amountPkr : instructions.amountUsd)
-    : null;
+  const expectedForSelected = instructions ? instructions.amountPkr : null;
   const numericReported = Number(reportedAmount);
   const hasReportedNumber = reportedAmount !== '' && Number.isFinite(numericReported) && numericReported > 0;
   const previewMismatch = expectedForSelected != null && hasReportedNumber
     ? (numericReported < expectedForSelected - 0.01
-      ? `Underpayment: entered ${numericReported} ${paymentCurrency}, expected ${expectedForSelected} ${paymentCurrency}.`
+      ? `Underpayment: entered ${formatPkr(numericReported)}, expected ${formatPkr(expectedForSelected)}.`
       : numericReported > expectedForSelected + 0.01
-        ? `Overpayment: entered ${numericReported} ${paymentCurrency}, expected ${expectedForSelected} ${paymentCurrency}.`
+        ? `Overpayment: entered ${formatPkr(numericReported)}, expected ${formatPkr(expectedForSelected)}.`
         : '')
     : '';
-  const previewCurrencyMismatch = Boolean(
-    instructions?.configured
-    && instructions.supportedCurrencies?.length
-    && !instructions.supportedCurrencies.includes(paymentCurrency)
-  );
+  const previewCurrencyMismatch = false;
 
   const copyAccount = async (value) => {
     const target = value || selectedMethodInfo?.accountNumber || instructions?.accountNumber;
@@ -235,27 +230,21 @@ export function CheckoutPage() {
         method: 'POST',
         body: {
           paymentMethod: selectedMethodInfo?.id || paymentMethod,
-          paymentCurrency,
-          reportedAmount: Number(reportedAmount),
+          paymentCurrency: 'PKR',
+          reportedAmount: Number(reportedAmount || instructions?.amountPkr),
           referenceId,
           senderName,
           senderAccount,
-          recipientEntered,
+          recipientEntered: recipientEntered || selectedMethodInfo?.accountNumber || instructions?.receiverNumber,
           paymentDate,
           receiptConfirmedSuccess,
           receipt: file,
         },
       });
       setView((current) => ({ ...current, request: result.request, instructions: result.instructions }));
-      setNotice('Your payment is awaiting verification. Your subscription is not active yet.');
+      setNotice('Your payment is submitted and marked Pending Verification. Your subscription will activate after admin approval.');
       setPaymentFormOpen(false);
       setReferenceId('');
-      setReportedAmount('');
-      setSenderName('');
-      setSenderAccount('');
-      setRecipientEntered('');
-      setPaymentDate('');
-      setReceiptConfirmedSuccess(false);
       setReceipt(null);
     } catch (err) {
       setError(err.message);
@@ -339,9 +328,9 @@ export function CheckoutPage() {
           <ol className="grid gap-3 sm:grid-cols-4">
             {[
               [1, 'Plan selected'],
-              [2, 'Transfer & receipt'],
-              [3, 'Admin bank check'],
-              [4, 'Email OTP activation'],
+              [2, 'Easypaisa / JazzCash transfer'],
+              [3, 'Admin verification'],
+              [4, 'Plan activated'],
             ].map(([stepNumber, label]) => {
               const done = currentStep > stepNumber || (stepNumber === 4 && request?.status === 'completed');
               const active = currentStep === stepNumber && !done;
@@ -409,25 +398,16 @@ export function CheckoutPage() {
                     <div className="flex items-baseline justify-between">
                       <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Subscription price</span>
                       <span className="font-display text-2xl font-bold text-slate-950 tabular-nums">
-                        ${instructions.amountUsd} <span className="text-sm font-medium text-slate-500">USD/{instructions.billingPeriod || 'month'}</span>
+                        {formatPkr(instructions.amountPkr)} <span className="text-sm font-medium text-slate-500">/{instructions.billingPeriod || 'month'}</span>
                       </span>
                     </div>
-                    <div className="flex items-baseline justify-between border-t border-slate-200/80 pt-2 text-sm">
-                      <span className="text-slate-600">PKR equivalent</span>
-                      <span className="font-semibold text-slate-900 tabular-nums">
-                        {instructions.pkrConfigured
-                          ? `PKR ${instructions.amountPkr.toLocaleString()}`
-                          : 'PKR rate not configured'}
-                      </span>
-                    </div>
-                    {instructions.pkrConfigured && (
-                      <p className="text-xs text-slate-500">
-                        Transparent rate: 1 USD = {instructions.usdPkrRate} PKR
-                      </p>
-                    )}
                     <div className="flex items-baseline justify-between border-t border-slate-200/80 pt-2 text-xs text-slate-600">
-                      <span>Supported currency</span>
-                      <span className="font-semibold text-slate-800">{instructions.supportedCurrency || 'Not configured'}</span>
+                      <span>Payment currency</span>
+                      <span className="font-semibold text-slate-800">Pakistani Rupees (PKR)</span>
+                    </div>
+                    <div className="flex items-baseline justify-between border-t border-slate-200/80 pt-2 text-xs text-slate-600">
+                      <span>Receiver number</span>
+                      <span className="font-mono font-semibold text-slate-900">{instructions.receiverNumber}</span>
                     </div>
                   </div>
 
@@ -450,10 +430,10 @@ export function CheckoutPage() {
                   <span>Verification &amp; activation steps</span>
                 </div>
                 <ol className="mt-3 space-y-2.5 text-xs leading-5 text-slate-600">
-                  <li><strong className="text-slate-800">1. Transfer exact amount:</strong> Send the plan amount to an active DukaanOS recipient account.</li>
-                  <li><strong className="text-slate-800">2. Submit proof:</strong> Enter your transaction ID and upload the original receipt showing sender, recipient, reference, amount, date/time, and successful status.</li>
-                  <li><strong className="text-slate-800">3. Admin bank review:</strong> A platform administrator checks actual bank/provider records. Submitting a receipt alone never activates a plan.</li>
-                  <li><strong className="text-slate-800">4. Email OTP:</strong> After approval, enter the single-use 6-digit OTP sent to your verified email (valid 10 minutes) to unlock your workspace.</li>
+                  <li><strong className="text-slate-800">1. Transfer exact amount:</strong> Send the exact PKR amount to <span className="font-mono font-semibold">{instructions?.receiverNumber || '03311367234'}</span> via Easypaisa or JazzCash.</li>
+                  <li><strong className="text-slate-800">2. Submit proof:</strong> Enter your transaction ID and upload the payment screenshot showing the completed transfer.</li>
+                  <li><strong className="text-slate-800">3. Admin verification:</strong> Status becomes <em>Pending Verification</em>. A platform administrator verifies the transfer before activating your plan.</li>
+                  <li><strong className="text-slate-800">4. Plan activation:</strong> Once approved, your selected plan features are automatically enabled.</li>
                 </ol>
               </section>
             </aside>
@@ -466,79 +446,38 @@ export function CheckoutPage() {
                 {instructions && (
                   <div className="mt-4 space-y-3">
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        disabled={!instructions.configured}
-                        onClick={() => setPaymentMethod('bank_transfer')}
-                        className={`flex flex-col rounded-xl border p-4 text-left transition ${
-                          !instructions.configured
-                            ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-75'
-                            : paymentMethod === 'bank_transfer'
-                              ? 'border-emerald-600 bg-emerald-50/40 ring-2 ring-emerald-500/20'
-                              : 'border-slate-200 bg-white hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
-                            <Building2 className="h-4 w-4 text-emerald-700" />
-                            Bank Transfer
-                          </span>
-                          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            instructions.configured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-                          }`}
+                      {availableMethods.map((method) => {
+                        const selected = selectedMethodInfo?.id === method.id;
+                        const Icon = method.id === 'bank_transfer' ? Building2 : Smartphone;
+                        return (
+                          <button
+                            key={method.id}
+                            type="button"
+                            onClick={() => {
+                              setPaymentMethod(method.id);
+                              setRecipientEntered(method.accountNumber);
+                            }}
+                            className={`flex flex-col rounded-xl border p-4 text-left transition ${
+                              selected
+                                ? 'border-emerald-600 bg-emerald-50/40 ring-2 ring-emerald-500/20'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
                           >
-                            {instructions.configured ? 'Available' : 'Not configured'}
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-xs text-slate-600">
-                          {instructions.configured
-                            ? `${instructions.bankProvider} · ${instructions.supportedCurrency}`
-                            : 'Recipient bank details must be configured by admin.'}
-                        </p>
-                      </button>
-
-                      {instructions.configured && instructions.walletConfigured && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('mobile_wallet')}
-                          className={`flex flex-col rounded-xl border p-4 text-left transition ${
-                            paymentMethod === 'mobile_wallet'
-                              ? 'border-emerald-600 bg-emerald-50/40 ring-2 ring-emerald-500/20'
-                              : 'border-slate-200 bg-white hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
-                              <Smartphone className="h-4 w-4 text-emerald-700" />
-                              Mobile Wallet
-                            </span>
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                              Available
-                            </span>
-                          </div>
-                          <p className="mt-1.5 text-xs text-slate-600">
-                            {instructions.walletProvider} · {instructions.supportedCurrency}
-                          </p>
-                        </button>
-                      )}
-
-                      <div
-                        aria-disabled="true"
-                        className="flex cursor-not-allowed flex-col rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-left opacity-75"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
-                            <CreditCard className="h-4 w-4 text-slate-400" />
-                            Online Payment Gateway
-                          </span>
-                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-                            Coming soon
-                          </span>
-                        </div>
-                        <p className="mt-1.5 text-xs text-slate-500">
-                          Card and instant checkout integration is planned for a future release.
-                        </p>
-                      </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                                <Icon className="h-4 w-4 text-emerald-700" />
+                                {method.label}
+                              </span>
+                              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                PKR
+                              </span>
+                            </div>
+                            <p className="mt-1.5 font-mono text-xs text-slate-600">
+                              {method.accountNumber}
+                            </p>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {!instructions.configured && (
@@ -630,9 +569,14 @@ export function CheckoutPage() {
                     </p>
                     {request.reportedAmount != null && (
                       <p className="text-slate-600">
-                        Reported: <span className="font-medium">{request.reportedAmount} {request.reportedCurrency}</span>
-                        {' · '}Expected: <span className="font-medium">{request.expectedAmount} {request.expectedCurrency}</span>
-                        {request.exchangeRateUsed ? ` (Rate: 1 USD = ${request.exchangeRateUsed} PKR)` : ''}
+                        Reported: <span className="font-medium">{formatPkr(request.reportedAmount)}</span>
+                        {' · '}Expected: <span className="font-medium">{formatPkr(request.expectedAmount)}</span>
+                        {request.paymentMethod ? ` · ${request.paymentMethod === 'jazzcash' ? 'JazzCash' : request.paymentMethod === 'easypaisa' ? 'Easypaisa' : request.paymentMethod}` : ''}
+                      </p>
+                    )}
+                    {request.rejectionReason && (
+                      <p className="text-rose-700 font-medium">
+                        Reason: {request.rejectionReason}
                       </p>
                     )}
                     {request.flags?.length > 0 && (
@@ -702,22 +646,15 @@ export function CheckoutPage() {
                     </div>
 
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <Field label="Payment currency">
-                        <select className={inputClass} value={paymentCurrency} onChange={(event) => setPaymentCurrency(event.target.value)}>
-                          <option value="USD">USD (${instructions.amountUsd})</option>
-                          <option value="PKR" disabled={!instructions.pkrConfigured}>
-                            {instructions.pkrConfigured
-                              ? `PKR (${instructions.amountPkr.toLocaleString()})`
-                              : 'PKR (exchange rate not configured)'}
-                          </option>
-                        </select>
+                      <Field label="Payment method">
+                        <input className={`${inputClass} bg-slate-50 font-semibold`} readOnly value={selectedMethodInfo?.label || 'Easypaisa'} />
                       </Field>
-                      <Field label={`Amount paid (${paymentCurrency})`} hint={expectedForSelected != null ? `Exact amount due: ${expectedForSelected} ${paymentCurrency}` : ''}>
+                      <Field label="Amount paid (PKR)" hint={expectedForSelected != null ? `Exact amount due: ${formatPkr(expectedForSelected)}` : ''}>
                         <input
                           className={inputClass}
                           type="number"
-                          step="0.01"
-                          min="0.01"
+                          step="1"
+                          min="1"
                           required
                           value={reportedAmount}
                           onChange={(event) => setReportedAmount(event.target.value)}
@@ -803,6 +740,7 @@ export function CheckoutPage() {
           </div>
         )}
       </div>
+      <WhatsAppButton planName={instructions?.planName || ''} />
     </div>
   );
 }
@@ -870,7 +808,7 @@ export function BillingPage() {
           <div>
             <p className="text-xs uppercase tracking-wide text-slate-500">Current plan</p>
             <p className="mt-1 font-display text-2xl font-bold">{sub.planName}</p>
-            <p className="text-sm text-slate-600">${sub.priceUsd}/month · {sub.status}</p>
+            <p className="text-sm text-slate-600 tabular-nums">{formatPkr(sub.pricePkr)}/month · {sub.status}</p>
             {sub.status === 'pending_payment' && (
               <Link to="/checkout" className="mt-4 inline-flex rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white">Pay now</Link>
             )}
@@ -895,7 +833,7 @@ export function BillingPage() {
         <p className="mt-1 text-sm text-slate-500">Upgrades wait for a confirmed payment. Downgrades apply immediately and do not delete data.</p>
         <div className="mt-4 flex flex-wrap gap-2">
           {(billing?.plans || []).filter((plan) => plan.id !== 'trial').map((plan) => (
-            <Button key={plan.id} variant="secondary" onClick={() => change(plan.id)}>{plan.name} ${plan.priceUsd}</Button>
+            <Button key={plan.id} variant="secondary" onClick={() => change(plan.id)}>{plan.name} {formatPkr(plan.pricePkr)}</Button>
           ))}
           {['expired', 'cancelled', 'past_due'].includes(sub?.status) && (
             <Button onClick={() => change(sub.planId === 'trial' ? 'starter' : sub.planId)}>Renew</Button>
@@ -934,7 +872,7 @@ export function BillingPage() {
           {(billing?.history || []).map((payment) => (
             <li key={payment.id} className="flex justify-between py-2">
               <span>{payment.planId} · {payment.mode} · {payment.status}</span>
-              <span>${payment.amountUsd}</span>
+              <span className="tabular-nums">{formatPkr(payment.amountPkr)}</span>
             </li>
           ))}
           {(billing?.history || []).length === 0 && <li className="py-2 text-slate-500">No subscription payments yet.</li>}
@@ -962,9 +900,9 @@ export function BillingPage() {
       {!billing?.entitlements?.staff && (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-dashed border-slate-300 bg-white p-5">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Locked · Business ($100/mo)</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">Locked · Business (PKR 3,000/mo)</p>
             <h2 className="mt-1 font-semibold text-slate-900">Staff roles & permissions</h2>
-            <p className="mt-1 text-sm text-slate-600">Invite admins, staff, and read-only viewers to this workspace on Business ($100/mo) or Free ($0).</p>
+            <p className="mt-1 text-sm text-slate-600">Invite admins, staff, and read-only viewers to this workspace on Business (PKR 3,000/mo) or Free (PKR 0).</p>
           </div>
           <Button variant="primary" onClick={() => change('business')}>Upgrade to Business</Button>
         </section>

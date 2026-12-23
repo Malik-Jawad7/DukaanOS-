@@ -5,16 +5,21 @@ export const WHATSAPP_ENABLED = true;
 // Digits only, with the country code.
 export const WHATSAPP_NUMBER = '923311367234';
 
-const WHATSAPP_MESSAGE = "Assalamualaikum! I'm interested in DukaanOS. Can you tell me more about your features and pricing?";
+const DEFAULT_WHATSAPP_MESSAGE = 'Assalamualaikum, I need help with DukaanOS. I have a question about my subscription or payment.';
 
-function chatUrl(number) {
+function chatUrl(number, message) {
   const digits = String(number || '').replace(/\D/g, '');
   if (digits.length < 8 || digits.length > 15) return '';
-  return `https://wa.me/${digits}?text=${encodeURIComponent(WHATSAPP_MESSAGE)}`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message || DEFAULT_WHATSAPP_MESSAGE)}`;
 }
 
-export default function WhatsAppButton() {
-  const href = WHATSAPP_ENABLED ? chatUrl(WHATSAPP_NUMBER) : '';
+export default function WhatsAppButton({ planName = '', message = '' }) {
+  const composedMessage = message || (
+    planName
+      ? `Assalamualaikum, I need help with DukaanOS. I have a question about my ${planName} subscription or payment.`
+      : DEFAULT_WHATSAPP_MESSAGE
+  );
+  const href = WHATSAPP_ENABLED ? chatUrl(WHATSAPP_NUMBER, composedMessage) : '';
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 

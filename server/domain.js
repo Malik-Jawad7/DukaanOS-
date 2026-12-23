@@ -94,8 +94,9 @@ function readPlanRow(row) {
   return {
     id: row.id,
     name: row.name,
-    priceUsd: row.price_cents / 100,
+    pricePkr: row.price_cents / 100,
     priceCents: row.price_cents,
+    currency: 'PKR',
     interval: row.billing_interval,
     trialDays: row.trial_days,
     audience: row.audience,
@@ -103,7 +104,7 @@ function readPlanRow(row) {
     popular: Boolean(row.popular),
     highlights: parseJson(row.highlights_json, []),
     features: parseJson(row.features_json, {}),
-    limits: parseJson(row.limits_json, { members: 1, locations: 1, products: 0 }),
+    limits: parseJson(row.limits_json, { members: null, locations: null, products: null }),
     active: Boolean(row.active),
   };
 }
@@ -174,7 +175,8 @@ function toSubscription(sub, plan) {
     id: sub.id,
     planId: sub.plan_id,
     planName: plan?.name || sub.plan_id,
-    priceUsd: plan ? plan.priceUsd : null,
+    pricePkr: plan ? plan.pricePkr : null,
+    currency: 'PKR',
     status: sub.status,
     trialStart: sub.trial_start,
     trialEnd: sub.trial_end,
@@ -195,8 +197,8 @@ function toBillingPayment(row) {
   return {
     id: row.id,
     planId: row.plan_id,
-    amountUsd: row.amount_cents / 100,
-    currency: row.currency,
+    amountPkr: row.amount_cents / 100,
+    currency: row.currency || 'PKR',
     status: row.status,
     mode: row.mode,
     provider: row.provider,
@@ -656,7 +658,7 @@ async function insertPendingPayment(db, orgId, subscriptionId, plan) {
   await db.prepare(
     `INSERT INTO billing_payments (
       id, organization_id, subscription_id, plan_id, amount_cents, currency, status, mode, provider, created_at
-    ) VALUES (?, ?, ?, ?, ?, 'USD', 'pending', ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, 'PKR', 'pending', ?, ?, ?)`
   ).run(
     id,
     orgId,
@@ -2200,6 +2202,7 @@ export async function adminOverview(db, user) {
     freeTrialUsers: trialing,
     inactiveSubscriptions: expired,
     monthlyRecurringRevenue: mrrCents / 100,
+    currency: 'PKR',
     distribution,
     recentUsers,
     recentEvents,
@@ -2256,18 +2259,18 @@ export async function adminUpdatePlan(db, user, planId, input) {
   await assertAdmin(db, user);
   const current = await readPlan(db, planId);
   if (!current) throw new HttpError(404, 'Plan not found.', 'PLAN_NOT_FOUND');
-  const priceUsd = input.priceUsd == null ? current.priceUsd : Number(input.priceUsd);
-  if (!Number.isFinite(priceUsd) || priceUsd < 0 || priceUsd > 100000) {
-    throw new HttpError(400, 'Enter a valid monthly price.', 'VALIDATION');
+  const pricePkr = input.pricePkr == null ? current.pricePkr : Number(input.pricePkr);
+  if (!Number.isFinite(pricePkr) || pricePkr < 0 || pricePkr > 10_000_000) {
+    throw new HttpError(400, 'Enter a valid monthly price in PKR.', 'VALIDATION');
   }
-  if (planId === 'trial' && priceUsd !== 0) {
-    throw new HttpError(400, 'The trial plan stays at $0.', 'VALIDATION');
+  if (planId === 'trial' && pricePkr !== 0) {
+    throw new HttpError(400, 'The Free plan stays at PKR 0.', 'VALIDATION');
   }
   const features = input.features && typeof input.features === 'object' ? input.features : current.features;
   const limits = input.limits && typeof input.limits === 'object' ? input.limits : current.limits;
   await db.prepare(
     `UPDATE subscription_plans SET price_cents = ?, features_json = ?, limits_json = ?, active = ? WHERE id = ?`
-  ).run(Math.round(priceUsd * 100), JSON.stringify(features), JSON.stringify(limits), input.active === false ? 0 : 1, planId);
+  ).run(Math.round(pricePkr * 100), JSON.stringify(features), JSON.stringify(limits), input.active === false ? 0 : 1, planId);
   return await readPlan(db, planId);
 }
 

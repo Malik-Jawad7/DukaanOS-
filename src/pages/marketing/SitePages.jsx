@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Boxes, ClipboardList, FileText, Store, Truck, Users, Wallet } from 'lucide-react';
-import { FEATURE_LABELS, PLANS, formatPlanLimit } from '../../../shared/plans.js';
+import { FEATURE_LABELS, PLANS, formatPlanLimit, formatPkr } from '../../../shared/plans.js';
 import { api } from '../../lib/api';
 import Field, { inputClass } from '../../components/ui/Field';
 import Button from '../../components/ui/Button';
@@ -181,7 +181,7 @@ export function PricingPage() {
   return (
     <main className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
       <h1 className="font-display text-4xl font-bold">Pricing</h1>
-      <p className="mt-3 max-w-2xl text-slate-600">Free ($0) and Business ($100/month) unlock every feature. Starter ($30/month) includes core daily tools. Growth ($60/month) adds POS, barcode, purchases, suppliers, payments, advanced reports, warehouses, and stock transfers. Paid plans stay pending until the server confirms payment.</p>
+      <p className="mt-3 max-w-2xl text-slate-600">Free (PKR 0) and Business (PKR 3,000/month) unlock every feature. Starter (PKR 1,500/month) includes core daily tools. Growth (PKR 2,000/month) adds POS, barcode, purchases, suppliers, payments, advanced reports, warehouses, and stock transfers. Paid plans activate after Easypaisa/JazzCash payment verification by admin.</p>
       {loading && <p className="mt-6 text-sm text-slate-500">Loading the pricing catalogue…</p>}
       {error && (
         <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
@@ -192,7 +192,7 @@ export function PricingPage() {
       )}
       {showingFallback && (
         <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-          The cards below are the published catalogue in this repository, shown because the API request failed. This is not a successful API response. Free Trial $0, Starter $30, Growth $60, Business $100.
+          The cards below are the published catalogue in this repository, shown because the API request failed. This is not a successful API response. Free PKR 0, Starter PKR 1,500, Growth PKR 2,000, Business PKR 3,000.
         </p>
       )}
       {source === 'published-catalogue' && !error && (
@@ -206,7 +206,7 @@ export function PricingPage() {
                 {plan.popular && <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">Recommended</p>}
                 <h2 className="mt-1 font-display text-2xl font-bold">{plan.name}</h2>
                 <p className="mt-1 text-xs text-slate-500">{plan.audience}</p>
-                <p className="mt-4 font-display text-4xl font-bold">${plan.priceUsd}<span className="text-base font-medium text-slate-500">{plan.trialDays ? ` / ${plan.trialDays} days` : '/month'}</span></p>
+                <p className="mt-4 font-display text-4xl font-bold tabular-nums">{formatPkr(plan.pricePkr)}<span className="text-base font-medium text-slate-500">{plan.trialDays ? ` / ${plan.trialDays} days` : '/month'}</span></p>
                 <p className="mt-3 text-sm leading-6 text-slate-600">{plan.description}</p>
                 <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-700">
                   {plan.highlights.map((item) => <li key={item}>{item}</li>)}

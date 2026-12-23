@@ -1,11 +1,14 @@
 /**
- * Canonical subscription catalogue.
+ * Canonical subscription catalogue (PKR).
  * The API seeds `subscription_plans` from this file on startup. Existing
- * database prices, subscriptions, and payment history are preserved.
+ * database subscriptions and payment history are preserved.
  *
  * Feature access is enforced on both frontend and backend from these flags.
  * Arbitrary record/user/product caps remain null (bounded by infrastructure).
  */
+
+export const SUBSCRIPTION_CURRENCY = 'PKR';
+export const MANUAL_PAYMENT_RECEIVER = '03311367234';
 
 export const FEATURE_LABELS = {
   sales: 'Sales and invoices',
@@ -91,15 +94,21 @@ export const UNLIMITED_LIMITS = {
   products: null,
 };
 
+export function formatPkr(amount) {
+  const num = Number(amount || 0);
+  return `PKR ${num.toLocaleString('en-PK', { maximumFractionDigits: 2 })}`;
+}
+
 export const PLANS = [
   {
     id: 'trial',
     name: 'Free',
-    priceUsd: 0,
+    pricePkr: 0,
+    currency: SUBSCRIPTION_CURRENCY,
     interval: 'month',
     trialDays: 0,
     audience: 'Every registered workspace',
-    description: 'All features unlocked at $0, including every Business module and private tenant data.',
+    description: 'All features unlocked at PKR 0, including every Business module and private tenant data.',
     popular: true,
     highlights: [
       'All Business features unlocked',
@@ -117,7 +126,8 @@ export const PLANS = [
   {
     id: 'starter',
     name: 'Starter',
-    priceUsd: 30,
+    pricePkr: 1500,
+    currency: SUBSCRIPTION_CURRENCY,
     interval: 'month',
     trialDays: 0,
     audience: 'Small retail shops',
@@ -136,7 +146,8 @@ export const PLANS = [
   {
     id: 'growth',
     name: 'Growth',
-    priceUsd: 60,
+    pricePkr: 2000,
+    currency: SUBSCRIPTION_CURRENCY,
     interval: 'month',
     trialDays: 0,
     audience: 'Growing retailers and wholesalers',
@@ -157,7 +168,8 @@ export const PLANS = [
   {
     id: 'business',
     name: 'Business',
-    priceUsd: 100,
+    pricePkr: 3000,
+    currency: SUBSCRIPTION_CURRENCY,
     interval: 'month',
     trialDays: 0,
     audience: 'Large shops, wholesalers, and distributors',
@@ -190,9 +202,9 @@ export function requiredPlanForFeature(feature) {
 
 export function requiredPlanLabel(feature) {
   const id = requiredPlanForFeature(feature);
-  if (id === 'starter') return 'Starter ($30/mo)';
-  if (id === 'growth') return 'Growth ($60/mo)';
-  return 'Business ($100/mo)';
+  if (id === 'starter') return 'Starter (PKR 1,500/mo)';
+  if (id === 'growth') return 'Growth (PKR 2,000/mo)';
+  return 'Business (PKR 3,000/mo)';
 }
 
 export function formatPlanLimit(value) {

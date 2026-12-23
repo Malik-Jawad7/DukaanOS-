@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, BarChart3, Boxes, CreditCard, Quote, ShoppingBag, Store, Truck, Users, Wallet } from 'lucide-react';
 import { api } from '../../lib/api';
+import { formatPkr } from '../../../shared/plans.js';
 import { localToday, useApp } from '../../context/AppContext';
 import ShopSnapshotCard from '../../components/dashboard/ShopSnapshotCard';
 
@@ -135,7 +136,7 @@ export default function LandingPage() {
                 {plan.popular && <p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Recommended</p>}
                 <p className="text-sm text-slate-300">{plan.audience}</p>
                 <h3 className="mt-2 font-display text-xl font-bold">{plan.name}</h3>
-                <p className="mt-3 font-display text-3xl">${plan.priceUsd}<span className="text-sm font-medium">/mo</span></p>
+                <p className="mt-3 font-display text-3xl tabular-nums">{formatPkr(plan.pricePkr)}<span className="text-sm font-medium">/mo</span></p>
                 <p className="mt-2 text-xs text-emerald-200/90">
                   {plan.id === 'trial' || plan.id === 'business'
                     ? 'All Business features unlocked'

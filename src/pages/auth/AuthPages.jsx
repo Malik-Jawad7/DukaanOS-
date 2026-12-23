@@ -6,7 +6,7 @@ import Button from '../../components/ui/Button';
 import { api } from '../../lib/api';
 import { destinationFor } from '../../lib/session';
 import { useApp } from '../../context/AppContext';
-import { PLANS } from '../../../shared/plans.js';
+import { PLANS, formatPkr } from '../../../shared/plans.js';
 
 const TYPES = ['Retail shop', 'Wholesale', 'Supermarket', 'Grocery', 'Restaurant', 'Pharmacy', 'Distribution', 'Electronics', 'Services', 'Other'];
 const COUNTRIES = ['Pakistan', 'United Arab Emirates', 'Saudi Arabia', 'United Kingdom', 'United States', 'Canada', 'Other'];
@@ -156,7 +156,7 @@ export function SignUpPage() {
           <Field label="Plan" required hint="This is the plan saved on the new workspace. Paid plans stay inactive until payment is confirmed.">
             <select required className={inputClass} value={form.planId} onChange={set('planId')}>
               <option value="">Choose a plan</option>
-              {PLANS.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · ${plan.priceUsd}{plan.trialDays ? ` / ${plan.trialDays} days` : '/month'}</option>)}
+              {PLANS.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {formatPkr(plan.pricePkr)}{plan.trialDays ? ` / ${plan.trialDays} days` : '/month'}</option>)}
             </select>
           </Field>
           <Field label="Business name" required><input required className={inputClass} value={form.businessName} onChange={set('businessName')} /></Field>
