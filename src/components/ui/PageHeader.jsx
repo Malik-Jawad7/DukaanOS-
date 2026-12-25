@@ -10,7 +10,7 @@ export default function PageHeader({ title, subtitle, actions, breadcrumbs }) {
         <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">{title}</h1>
         {subtitle && <p className="text-sm text-slate-500 mt-0.5">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2.5">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2.5 lg:justify-end">{actions}</div>}
     </div>
   );
 }
