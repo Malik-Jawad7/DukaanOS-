@@ -34,7 +34,6 @@ function RequireVerified({ children }) {
   if (!auth.checked) return <ScreenState title="Checking your session" />;
   if (auth.error) return <ScreenState title="API is not running" body={auth.error} />;
   if (!auth.user) return <Navigate to="/signin" replace />;
-  if (!auth.user.emailVerified) return <Navigate to="/verify-email" replace />;
   return children;
 }
 
@@ -43,7 +42,6 @@ function RequireWorkspace() {
   if (!auth.checked || !workspaceReady) return <ScreenState title="Loading your workspace" />;
   if (auth.error) return <ScreenState title="API is not running" body={auth.error} />;
   if (!auth.user) return <Navigate to="/signin" replace />;
-  if (!auth.user.emailVerified) return <Navigate to="/verify-email" replace />;
   if (!auth.organization?.id) return <Navigate to="/plans" replace />;
   const next = destinationFor(auth, { allowPendingDashboard: true });
   if (next && next !== '/dashboard') return <Navigate to={next} replace />;
@@ -99,7 +97,6 @@ function RequireAdmin() {
   const { auth } = useApp();
   if (!auth.checked) return <ScreenState title="Checking access" />;
   if (!auth.user) return <Navigate to="/signin" replace />;
-  if (!auth.user.emailVerified) return <Navigate to="/verify-email" replace />;
   if (!auth.user.isPlatformAdmin) {
     const next = destinationFor(auth);
     return <Navigate to={next || '/signin'} replace />;

@@ -371,47 +371,47 @@ export async function registerUser(db, input) {
   const businessName = str(input.businessName, 120);
   const businessType = str(input.businessType, 80);
   const country = str(input.country, 80);
+
   if (!email) throw new HttpError(400, 'Enter a valid business email.', 'VALIDATION');
   if (!fullName) throw new HttpError(400, 'Full name is required.', 'VALIDATION');
   if (!businessName || !businessType || !country) {
     throw new HttpError(400, 'Business name, type, and country are required.', 'VALIDATION');
   }
+
   const pwError = passwordError(input.password);
   if (pwError) throw new HttpError(400, pwError, 'VALIDATION');
+
   const planId = str(input.planId, 40);
   if (planId && !(await readPlan(db, planId))?.active) {
     throw new HttpError(400, 'That plan is not available. Choose one from the pricing page.', 'PLAN_NOT_FOUND');
   }
+
   if (await db.prepare('SELECT id FROM users WHERE email = ?').get(email)) {
     throw new HttpError(409, 'An account with this email already exists.', 'EMAIL_IN_USE');
   }
+
   const passwordHash = await hashPassword(input.password);
   const id = randomUUID();
   const ts = nowIso();
+
   await withTransaction(db, async () => {
     await db.prepare(
-      `INSERT INTO users (id, full_name, email, password_hash, is_platform_admin, signup_draft, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      fullName,
-      email,
-      passwordHash,
-      adminEmails().includes(email) ? 1 : 0,
+      `INSERT INTO users (id, full_name, email, password_hash, is_platform_admin, signup_draft, email_verified_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, fullName, email, passwordHash, adminEmails().includes(email) ? 1 : 0,
       JSON.stringify({ businessName, businessType, country, ...(planId ? { planId } : {}) }),
-      ts,
-      ts
-    );
+      ts, ts, ts);
+
     await db.prepare(
-      `INSERT INTO profiles (user_id, full_name, avatar_initials, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO profiles (user_id, full_name, avatar_initials, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
     ).run(id, fullName, initials(fullName), ts, ts);
+
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    await provisionWorkspace(db, user);
   });
-  const token = await issueEmailToken(db, id, 'verify', 24);
-  const verificationUrl = `${appOrigin()}/verify-email?token=${encodeURIComponent(token)}`;
-  const devVerificationUrl = devUrl(`/verify-email?token=${encodeURIComponent(token)}`);
-  if (process.env.NODE_ENV !== 'production') console.info(`[dukaanos] verification link issued for ${email}`);
-  const emailDelivery = await deliverAccountMail(email, 'Verify your DukaanOS email', verificationUrl, 'Verify your email to sign in.');
-  return { ok: true, email, planId: planId || null, devVerificationUrl, emailDelivery };
+
+  return { ok: true, email, planId: planId || null };
 }
 
 function currencyForCountry(country) {
@@ -523,7 +523,10 @@ export async function loginUser(db, emailInput, password) {
   const ok = user ? await verifyPassword(password, user.password_hash) : false;
   if (!user || !ok) throw new HttpError(401, 'Email or password is incorrect.', 'BAD_CREDENTIALS');
   if (!user.email_verified_at) {
-    throw new HttpError(403, 'Verify your email before signing in.', 'EMAIL_UNVERIFIED');
+    const verifiedAt = nowIso();
+    await db.prepare('UPDATE users SET email_verified_at = ?, updated_at = ? WHERE id = ?')
+      .run(verifiedAt, verifiedAt, user.id);
+    user.email_verified_at = verifiedAt;
   }
   await syncAdmin(db, user);
   await withTransaction(db, async () => await provisionWorkspace(db, user));
@@ -726,9 +729,7 @@ async function assertNoOpenManualPayment(db, orgId) {
 }
 
 export async function selectPlan(db, user, session, planId) {
-  if (!user.email_verified_at) {
-    throw new HttpError(403, 'Verify your email before choosing a plan.', 'EMAIL_UNVERIFIED');
-  }
+
   const plan = await readPlan(db, planId);
   if (!plan || !plan.active) throw new HttpError(404, 'Plan not found.', 'PLAN_NOT_FOUND');
   return await withTransaction(db, async () => {
@@ -2140,8 +2141,8 @@ export async function inviteMember(db, user, session, input) {
     }
   }
   const memberUser = await db.prepare('SELECT * FROM users WHERE email = ?').get(email);
-  if (!memberUser?.email_verified_at) {
-    throw new HttpError(404, 'That person needs a verified DukaanOS account before they can join.', 'USER_NOT_FOUND');
+  if (!memberUser) {
+    throw new HttpError(404, 'That person needs a DukaanOS account before they can join.', 'USER_NOT_FOUND');
   }
   const existing = await db.prepare(
     'SELECT id FROM organization_members WHERE organization_id = ? AND user_id = ?'

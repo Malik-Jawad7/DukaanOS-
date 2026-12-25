@@ -60,16 +60,7 @@ async function verifiedUser(email, businessName) {
     },
   });
   assert.equal(registered.status, 201);
-  assert.equal(registered.json.devVerificationUrl.includes('token='), true);
-  const unverified = await guest.send('/api/auth/login', {
-    method: 'POST',
-    body: { email, password: 'SafePass1' },
-  });
-  assert.equal(unverified.status, 403);
-  assert.equal(unverified.json.code, 'EMAIL_UNVERIFIED');
-  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
-  const verified = await guest.send('/api/auth/verify', { method: 'POST', body: { token } });
-  assert.equal(verified.status, 200);
+
   const signedIn = await guest.send('/api/auth/login', {
     method: 'POST',
     body: { email, password: 'SafePass1' },
@@ -99,14 +90,7 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('a verification link updates only that account and opens its own workspace', async () => {
-  const missing = await client().send('/api/auth/verify', { method: 'POST', body: {} });
-  assert.equal(missing.status, 400);
-  assert.equal(missing.json.code, 'MISSING_TOKEN');
-  const invalid = await client().send('/api/auth/verify', { method: 'POST', body: { token: 'not-a-real-token' } });
-  assert.equal(invalid.status, 400);
-  assert.equal(invalid.json.code, 'INVALID_TOKEN');
-
+test('registration creates accounts directly and opens isolated workspaces', async () => {
   const accounts = [
     ['khalid.retail@shop.test', 'Khalid', 'Khalid Traders', 'Retail shop', 'Pakistan', 'PKR'],
     ['userb.wholesale@shop.test', 'User B', 'B Wholesale', 'Wholesale', 'United Arab Emirates', 'AED'],
@@ -114,6 +98,7 @@ test('a verification link updates only that account and opens its own workspace'
     ['userd.supermarket@shop.test', 'User D', 'D Supermarket', 'Supermarket', 'United States', 'USD'],
   ];
   const sessions = [];
+
   for (const [email, fullName, businessName, businessType, country, currency] of accounts) {
     const guest = await client();
     const registered = await guest.send('/api/auth/register', {
@@ -121,27 +106,8 @@ test('a verification link updates only that account and opens its own workspace'
       body: { fullName, email, password: 'SafePass1', businessName, businessType, country },
     });
     assert.equal(registered.status, 201);
-    const early = await guest.send('/api/auth/login', { method: 'POST', body: { email, password: 'SafePass1' } });
-    assert.equal(early.status, 403);
-    assert.equal(early.json.code, 'EMAIL_UNVERIFIED');
-    sessions.push({ guest, email, businessName, businessType, country, currency, token: new URL(registered.json.devVerificationUrl).searchParams.get('token') });
-  }
+    assert.equal(registered.json.devVerificationUrl, undefined);
 
-  const khalidBefore = await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
-  assert.equal(khalidBefore.email_verified_at, null);
-  const otherFirst = await sessions[1].guest.send('/api/auth/verify', { method: 'POST', body: { token: sessions[1].token } });
-  assert.equal(otherFirst.status, 200);
-  const khalidStill = await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('khalid.retail@shop.test');
-  assert.equal(khalidStill.email_verified_at, null);
-
-  for (const account of sessions) {
-    const verified = await account.guest.send('/api/auth/verify', { method: 'POST', body: { token: account.token } });
-    assert.equal(verified.status, 200);
-    assert.equal(verified.json.verified, true);
-    assert.equal(verified.json.email, account.email);
-    const repeat = await account.guest.send('/api/auth/verify', { method: 'POST', body: { token: account.token } });
-    assert.equal(repeat.status, 200);
-    assert.equal(repeat.json.alreadyVerified, true);
     const saved = await server.db.prepare(`
       SELECT u.email_verified_at AS verifiedAt, o.name, o.business_type AS businessType, o.country, o.currency,
         (SELECT COUNT(*) FROM organization_members WHERE user_id = u.id) AS memberships,
@@ -150,59 +116,18 @@ test('a verification link updates only that account and opens its own workspace'
       JOIN organization_members m ON m.user_id = u.id
       JOIN organizations o ON o.id = m.organization_id
       WHERE u.email = ?
-    `).get(account.email);
+    `).get(email);
+
     assert.ok(saved.verifiedAt);
-    assert.equal(saved.name, account.businessName);
-    assert.equal(saved.businessType, account.businessType);
-    assert.equal(saved.country, account.country);
-    assert.equal(saved.currency, account.currency);
+    assert.equal(saved.name, businessName);
+    assert.equal(saved.businessType, businessType);
+    assert.equal(saved.country, country);
+    assert.equal(saved.currency, currency);
     assert.equal(saved.memberships, 1);
     assert.equal(saved.products, 0);
+
+    sessions.push({ guest, email, businessName, businessType });
   }
-
-  const expiredGuest = await client();
-  const expiredReg = await expiredGuest.send('/api/auth/register', {
-    method: 'POST',
-    body: {
-      fullName: 'Expired Owner',
-      email: 'expired-link@shop.test',
-      password: 'SafePass1',
-      businessName: 'Expired Shop',
-      businessType: 'Services',
-      country: 'Pakistan',
-    },
-  });
-  await server.db.prepare(`
-    UPDATE email_tokens SET expires_at = '2000-01-01T00:00:00.000Z'
-    WHERE user_id = (SELECT id FROM users WHERE email = 'expired-link@shop.test') AND used_at IS NULL
-  `).run();
-  const expiredToken = new URL(expiredReg.json.devVerificationUrl).searchParams.get('token');
-  const expired = await expiredGuest.send('/api/auth/verify', { method: 'POST', body: { token: expiredToken } });
-  assert.equal(expired.status, 400);
-  assert.equal(expired.json.code, 'EXPIRED_TOKEN');
-  assert.equal((await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('expired-link@shop.test')).email_verified_at, null);
-
-  const usedGuest = await client();
-  const usedReg = await usedGuest.send('/api/auth/register', {
-    method: 'POST',
-    body: {
-      fullName: 'Used Owner',
-      email: 'used-link@shop.test',
-      password: 'SafePass1',
-      businessName: 'Used Shop',
-      businessType: 'Services',
-      country: 'Pakistan',
-    },
-  });
-  const usedToken = new URL(usedReg.json.devVerificationUrl).searchParams.get('token');
-  await server.db.prepare(`
-    UPDATE email_tokens SET used_at = '2026-12-09T00:00:00.000Z'
-    WHERE user_id = (SELECT id FROM users WHERE email = 'used-link@shop.test') AND used_at IS NULL
-  `).run();
-  const used = await usedGuest.send('/api/auth/verify', { method: 'POST', body: { token: usedToken } });
-  assert.equal(used.status, 400);
-  assert.equal(used.json.code, 'USED_TOKEN');
-  assert.equal((await server.db.prepare('SELECT email_verified_at FROM users WHERE email = ?').get('used-link@shop.test')).email_verified_at, null);
 
   const orgIds = new Set();
   for (const account of sessions) {
@@ -215,17 +140,20 @@ test('a verification link updates only that account and opens its own workspace'
     assert.equal(signed.json.organization.name, account.businessName);
     assert.equal(signed.json.organization.type, account.businessType);
     orgIds.add(signed.json.organization.id);
+
     const workspace = await account.guest.send('/api/workspace');
     assert.equal(workspace.json.organization.name, account.businessName);
     assert.equal(workspace.json.sales.length, 0);
+
     await account.guest.send('/api/auth/logout', { method: 'POST' });
     const closed = await account.guest.send('/api/workspace');
     assert.equal(closed.status, 401);
   }
+
   assert.equal(orgIds.size, 4);
 });
 
-test('registering and verifying drops the previous browser session', async () => {
+test('registering directly drops the previous browser session', async () => {
   const existing = await verifiedUser('session-a@shop.test', 'Session A');
   await existing.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
   const before = await existing.send('/api/session');
@@ -251,13 +179,9 @@ test('registering and verifying drops the previous browser session', async () =>
   const staleAfterRegister = await fetch(`${base}/api/workspace`, { headers: { cookie: staleCookie } });
   assert.equal(staleAfterRegister.status, 401);
 
-  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
-  const verified = await existing.send('/api/auth/verify', { method: 'POST', body: { token } });
-  assert.equal(verified.status, 200);
-  assert.equal(verified.json.email, 'session-b@shop.test');
-  assert.notEqual(verified.json.organizationId, orgA);
-  const afterVerify = await existing.send('/api/session');
-  assert.equal(afterVerify.json.user, null);
+  assert.equal(registered.json.devVerificationUrl, undefined);
+  const afterVerificationRemoved = await existing.send('/api/session');
+  assert.equal(afterVerificationRemoved.json.user, null);
 
   const loginB = await existing.send('/api/auth/login', {
     method: 'POST',
@@ -310,11 +234,15 @@ test('a signed-out browser cannot read a workspace and a new business starts emp
   assert.equal(registered.status, 201);
   const blockedWorkspace = await unverified.send('/api/workspace');
   assert.equal(blockedWorkspace.status, 401);
-  const blockedLogin = await unverified.send('/api/auth/login', {
+  const directLogin = await unverified.send('/api/auth/login', {
     method: 'POST',
     body: { email: 'unverified-gate@shop.test', password: 'SafePass1' },
   });
-  assert.equal(blockedLogin.status, 403);
+  assert.equal(directLogin.status, 200);
+  assert.equal(directLogin.json.user.emailVerified, true);
+  const directWorkspace = await unverified.send('/api/workspace');
+  assert.equal(directWorkspace.status, 200);
+  assert.equal(directWorkspace.json.organization.name, 'Unverified Mart');
 
   const owner = await verifiedUser('empty-a@shop.test', 'Empty A');
   await owner.send('/api/billing/select', { method: 'POST', body: { planId: 'trial' } });
@@ -786,9 +714,7 @@ test('plan permissions enforce Free (all), Starter (basic), Growth (mid), and Bu
     });
     assert.equal(registered.status, 201);
     assert.equal(registered.json.planId, planId);
-    const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
-    const verified = await guest.send('/api/auth/verify', { method: 'POST', body: { token } });
-    assert.equal(verified.status, 200);
+    assert.equal(registered.json.devVerificationUrl, undefined);
     const signed = await guest.send('/api/auth/login', {
       method: 'POST',
       body: { email, password: 'SafePass1' },
@@ -952,10 +878,7 @@ test('session refresh revokes the previous cookie and health reports readiness',
       country: 'Pakistan',
     },
   });
-  assert.equal(registered.json.emailDelivery.delivered, false);
-  assert.equal(registered.json.emailDelivery.code, 'SMTP_NOT_CONFIGURED');
-  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
-  await guest.send('/api/auth/verify-email', { method: 'POST', body: { token } });
+  assert.equal(registered.json.devVerificationUrl, undefined);
   const signedIn = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1042,8 +965,7 @@ test('cross-site browser origin receives CORS and a secure session cookie', asyn
       country: 'Pakistan',
     },
   });
-  const token = new URL(registered.json.devVerificationUrl).searchParams.get('token');
-  await guest.send('/api/auth/verify', { method: 'POST', body: { token } });
+  assert.equal(registered.json.devVerificationUrl, undefined);
   const response = await fetch(`${base}/api/auth/login`, {
     method: 'POST',
     headers: { Origin: 'https://dukaanos-six.vercel.app', 'Content-Type': 'application/json' },
