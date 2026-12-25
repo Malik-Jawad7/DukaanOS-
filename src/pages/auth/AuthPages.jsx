@@ -76,7 +76,7 @@ export function SignInPage() {
       }
       const destination = destinationFor(session);
       if (!destination) {
-        setError('Sign-in did not create a verified session.');
+        setError('Sign-in did not complete. Please try again.');
         return;
       }
       navigate(destination);
@@ -88,7 +88,7 @@ export function SignInPage() {
   };
 
   return (
-    <AuthShell title="Sign in" subtitle="Use the business email you verified.">
+    <AuthShell title="Sign in" subtitle="Sign in with your business email and password.">
       <form onSubmit={onSubmit} className="space-y-4">
         <Field label="Business email" required>
           <input type="email" autoComplete="email" required className={inputClass} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
@@ -133,9 +133,9 @@ export function SignUpPage() {
     setPending(true);
     setError('');
     try {
-      const result = await api('/api/auth/register', { method: 'POST', body: form });
+      await api('/api/auth/register', { method: 'POST', body: form });
       await signOut();
-      navigate('/verify-email', { state: { email: result.email, devVerificationUrl: result.devVerificationUrl } });
+      navigate('/signin', { replace: true });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -144,7 +144,7 @@ export function SignUpPage() {
   };
 
   return (
-    <AuthShell wide title="Create your account" subtitle="We will not mark this account verified until the email link is used.">
+    <AuthShell wide title="Create your account" subtitle="Create your DukaanOS account and get started.">
       <form onSubmit={onSubmit} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Full name" required><input required className={inputClass} autoComplete="name" value={form.fullName} onChange={set('fullName')} /></Field>
